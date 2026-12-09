@@ -1,46 +1,59 @@
 # Distributed Web Crawler
 
-Three processes talk through Kafka. PostgreSQL stops the same URL from being crawled twice and stores each page.
+Hai gói triển khai độc lập trên Ubuntu 24.04:
 
-```text
-seed.py
-  → Frontier (dedup in the urls table)
-  → topic crawl-urls
-  → Crawler (robots.txt, delay, download HTML, extract links)
-  → pages table
-  → topic discovered-links
-  → Scheduler / Frontier
-```
+- [mater/](mater/README.md): mang sang máy master; setup Kubernetes/Kafka, chạy scheduler và gửi URL.
+- [woker/](woker/README.md): mang sang máy worker; join cluster, kết nối Kafka và chạy crawler.
 
-The scheduler runs as a single replica. It receives new links, normalizes each URL, drops URLs it has already seen, and sends jobs to the crawlers. Crawlers run as many replicas in the `crawler` consumer group, so each job is handled once. The Kafka message key is the hostname, so URLs for the same host stay on one partition.
+Giữ tên thư mục `mater` và `woker` theo yêu cầu. Mỗi gói có `config.env` và
+ba phần `setup/`, `connect/`, `logic/`; không import mã nguồn từ gói còn lại.
+Cần Internet để cài packages/images và mạng cho hai máy giao tiếp.
 
-`urls.status` moves from `pending` to `queued` to `done`. It can also become `blocked` or `failed`.
+## Thứ tự triển khai
 
-## Run locally
+Hướng dẫn đầy đủ được viết theo [Distributed System — Lab 1](docs/Distributed_System__Lab_1.pdf).
+Mỗi README có lệnh, kết quả **Đạt / Chưa đạt** ở từng bước và phần xử lý lỗi ở cuối.
+Đi theo thứ tự phối hợp dưới đây; chỉ chuyển bước khi kiểm tra đã đạt:
 
-Kafka and PostgreSQL must already be running.
+1. Cả hai máy: cấu hình IP, hostname, môi trường, reboot và Python — master M0–M5, worker W0–W5.
+2. Master: tạo control plane, kubeconfig, CNI và join command — M6.
+3. Worker: nhận join command và join; master xác nhận hai node Ready — W6, M7.
+4. Master tạo Nginx hai replicas; cả hai máy thử NodePort và kiểm tra Pod trên hai node — M8, W7.
+5. Master tạo storage, namespace, hai Kafka broker/PVC và topic; hai máy kiểm tra endpoint — M9, W8.
+6. Master gửi, worker nhận đủ 10 message qua topic kiểm tra riêng — M10, W8.
+7. Chạy scheduler và crawler; gửi một URL, kiểm tra file mới và HTTP 2xx — M11, W9.
+8. Chờ hai bên chuẩn bị thư mục kết quả mới, so file đầu vào và xác nhận sẵn sàng; sau đó gửi 500 URL, kiểm tra kết quả và consumer lag — M12, W10.
+9. Nếu cần benchmark local nhiều thread: theo W11; theo dõi tài nguyên và dừng ứng dụng đúng cách ở M12, W12.
+
+Mọi lệnh chạy trong thư mục vai trò trên đúng máy. README mỗi gói đủ dùng khi
+chép riêng sang máy khác. Không cần chép repository hoặc PDF theo để làm các bước.
+Nếu cluster/Kafka đã có, xác nhận đúng IP, node, topic và listener trước khi bỏ qua
+các bước tạo; vẫn thực hiện kiểm tra Nginx, Kafka và crawler.
+
+## Chạy thí nghiệm local
+
+Crawler một máy vẫn nằm trong `woker/logic/`, dùng `config.json` và 500 URL đi kèm.
+Xem phần Local benchmark trong [README worker](woker/README.md).
+
+Từ repository dùng môi trường phát triển:
 
 ```powershell
-copy .env.example .env
 uv sync
-$env:PYTHONPATH = "src"
-uv run python -m scheduler.main
-uv run python -m crawler.main
-uv run python scripts/seed.py https://example.com
+uv run python woker/logic/src/main.py --workers 200
+uv run pytest
+uv run ruff check mater/logic woker/logic tests
 ```
 
-Start the scheduler and the crawler in separate terminals, then run `seed.py`.
+Trên Windows, file batch đã chuyển thành `woker/logic/run.bat`;
+tạo môi trường `woker/.venv` theo README worker trước khi chạy.
 
-## Kubernetes
+## Tài liệu và dữ liệu giữ lại
 
-```powershell
-docker build -t distributed-web-crawler:latest .
-kubectl apply -f k8s/kafka.yaml
-kubectl apply -f k8s/postgres.yaml
-kubectl apply -f k8s/scheduler.yaml
-kubectl apply -f k8s/crawler.yaml
-```
+- `latex/`: mã báo cáo.
+- `docs/`: ghi chú dự án.
+- `outputs/`: số liệu thí nghiệm đã có, giữ để viết báo cáo.
+- `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: kiểm tra và phát triển tại repository.
 
-`k8s/kafka.yaml` starts one KRaft broker. If Lab 1 already provides Kafka, point `KAFKA_BOOTSTRAP` at that Service and skip this file.
-
-The Postgres password in the manifest is a local default only.
+Các lần chạy mới ghi vào `woker/logic/outputs/`.
+Các script cài môi trường chỉ dùng trên máy Ubuntu đích; không cần chạy chúng
+để sửa mã nguồn hoặc chạy unit tests.

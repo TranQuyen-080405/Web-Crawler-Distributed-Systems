@@ -1,0 +1,7 @@
+{
+  "workers": 200,
+  "input": "inputs/path.json",
+  "output": "outputs",
+  "limit": null,
+  "retries": 2
+}

@@ -1,28 +1,23 @@
-\documentclass[twoside,final]{hcmut-report}
-\usepackage{codespace}
-\usepackage{gensymb,textcomp}
-\usepackage{array,longtable,multicol,multirow,siunitx,tabularx}
+\documentclass[oneside,final]{hcmut-report}
+\usepackage{xcolor}
 \usepackage{enumitem}
-\usepackage{caption,float}
-\usepackage[export]{adjustbox}
-\usepackage[nameinlink]{cleveref}
-\usepackage{mwe}
-\usepackage{tikz}
-\usetikzlibrary{arrows.meta}
+
+\definecolor{todogreen}{RGB}{0,128,0}
+\newcommand{\reporttodo}[1]{%
+  \par\noindent{\color{todogreen}\textbf{\#TODO:} #1}\par
+}
+\setlist{nosep}
 
 
 \coursename{CO3071 - Distributed Systems}
 \reporttype{ASSIGNMENT REPORT}
-\title{*dunno what should be for the title}
+\title{Distributed Web Crawler}
 \advisor{& Thoại Nam &}
 \stuname{%
   & Bùi Trần Quyền & ID 2353033 \\
   & Nguyễn Đức Phi Long & ID 2452689 \\
   & Trần Đức Phú & ID 2452971 \\
 }
-
-
-\AtBeginDocument{\counterwithin{lstlisting}{section}}
 
 
 \begin{document}

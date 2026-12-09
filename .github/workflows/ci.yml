@@ -13,5 +13,5 @@ jobs:
         with:
           python-version: "3.10"
       - run: pip install -r requirements.txt pytest==9.1.1 ruff==0.17.2
-      - run: ruff check src tests scripts
+      - run: ruff check mater/logic woker/logic tests
       - run: pytest

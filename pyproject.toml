@@ -1,7 +1,7 @@
 [project]
 name = "distributed-web-crawler"
 version = "0.1.0"
-description = "Distributed web crawler with a Kafka frontier and PostgreSQL storage"
+description = "Web crawler with local workers, a Kafka frontier and JSON output"
 readme = "README.md"
 authors = [
     { name = "TranQuyen-080405", email = "quyen.bui080405@hcmut.edu.vn" }
@@ -10,8 +10,9 @@ requires-python = ">=3.10"
 dependencies = [
     "beautifulsoup4==4.15.0",
     "confluent-kafka==2.16.0",
-    "psycopg[binary]==3.3.6",
+    "pqdm==0.2.0",
     "requests==2.34.2",
+    "tqdm==4.70.1",
 ]
 
 [tool.uv]
@@ -24,8 +25,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["woker/logic/src"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests", "scripts"]
+src = ["mater/logic/src", "woker/logic/src", "tests"]
