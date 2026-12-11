@@ -1,6 +1,5 @@
 \section{Introduction}
 When a web crawler processes a large list of links sequentially, its runtime grows linearly with the size of the input. A parallel approach can improve performance.
-One thread fetches the 500 URLs in \texttt{outputs/1\_worker.json}. Figure~\ref{fig:one-thread} shows that run: the total time is 549.943~s and the average time per URL is 1.0999~s.
 
 \begin{figure}[ht]
   \centering
@@ -29,7 +28,8 @@ One thread fetches the 500 URLs in \texttt{outputs/1\_worker.json}. Figure~\ref{
       \addplot coordinates {(1,1.0999)};
     \end{groupplot}
   \end{tikzpicture}
-  \caption{One thread, 500 URLs, from \texttt{outputs/1\_worker.json}. All 500 fetches succeeded.}
+  \caption{One thread, 500 URLs, from outputs/1\_worker.json.
+  All 500 fetches succeeded.}
   \label{fig:one-thread}
 \end{figure}
 
@@ -39,43 +39,62 @@ This assignment shows implementation of Distributed systems (Kubernates) in web 
 
 On one machine, threads share one CPU, one memory pool, and one network interface. Adding threads should reduce the total time only until one of those resources is full. After that point, more threads should not reduce the total time or the average time per URL. That flat region is the bottleneck.
 
-Processes on Kubernetes do not share one process. Each process is one member of the Kafka consumer group \texttt{crawler} and reads its own partitions. Two pods can sit on two worker nodes, so the crawl can use two network interfaces. The hypothesis is that a large enough process count can finish faster than the one-machine thread bottleneck. The lab machines do not have enough memory to run that large process count, so this report only checks the small-scale trend.
+Processes on Kubernetes do not share one process. Each process is one member of the Kafka consumer group crawler and reads its own partitions. Two pods can sit on two worker nodes, so the crawl can use two network interfaces. The hypothesis is that a large enough process count can finish faster than the one-machine thread bottleneck. Our machines do not have enough memory to run that large process count, so this report only checks the small-scale trend.
 
 \section{Implementation}
 
 \subsection{Threads in one process}
 
-\texttt{logic/run\_local.sh} starts one Python process. The process reads \texttt{inputs/path.json} and gives each thread a stride of that list, \texttt{jobs[i::workers]}. Threads share the process. They do not use Kafka. The run writes one summary, \texttt{outputs/thread\_<threads>\_worker.json}. Figure~\ref{fig:crawl-threads} shows four threads inside one process.
+logic/run\_local.sh starts one Python process. The process reads inputs/path.json and gives each thread a stride of that list, jobs[i::workers]. Threads share the process. They do not use Kafka. The run writes one summary, outputs/thread\_<threads>\_worker.json. Figure~\ref{fig:crawl-threads} shows four threads inside one process.
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=0.92\textwidth]{figures/crawl-threads.png}
+  \includegraphics[width=0.6\textwidth]{figures/crawl-threads.png}
   \caption{Threads share one process and one URL list.}
   \label{fig:crawl-threads}
 \end{figure}
 
 \subsection{Processes on Kubernetes}
 
-The cluster has three nodes: master, worker~1 (\texttt{worker}), and worker~2 (\texttt{ubuntu26}). Kafka is a StatefulSet of three brokers in namespace \texttt{kafka}. The crawler is a Deployment in namespace \texttt{crawl}. The scheduler depth is 0, so links found on a page are not crawled. Figure~\ref{fig:crawl-processes} shows how processes own partitions.
+The cluster has three nodes: master, worker~1 (worker), and worker~2
+(ubuntu26). Kafka is a StatefulSet of three brokers in namespace
+kafka. The crawler is a Deployment in namespace crawl. The scheduler depth is 0, so links found on a page are not crawled. Figure~\ref{fig:crawl-processes} shows how processes own partitions.
 
 \begin{figure}[ht]
   \centering
-  \includegraphics[width=0.92\textwidth]{figures/crawl-processes.png}
+  \includegraphics[width=0.6\textwidth]{figures/crawl-processes.png}
   \caption{Each crawler process owns a separate set of Kafka partitions.}
   \label{fig:crawl-processes}
 \end{figure}
 
 The run uses three commands, in this order.
 \begin{enumerate}
-  \item \texttt{bash connect/03\_kafka.sh} installs Kafka and creates topics \texttt{crawl-urls} and \texttt{discovered-links} with 2 partitions each. One consumer needs one partition, so the topic is raised before a large run:
+  \item bash connect/03\_kafka.sh installs Kafka and creates topics
+  crawl-urls and discovered-links with 2 partitions each.
+  One consumer needs one partition, so the topic is raised before a large run:
 \begin{verbatim}
-kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --alter --topic crawl-urls --partitions 500
+kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 --alter \
+  --topic crawl-urls --partitions 500
 \end{verbatim}
   Partition count can go up, not down. This experiment uses 500 partitions.
-  \item \texttt{connect/crawler.env} sets \texttt{PODS} and \texttt{WORKERS}. \texttt{bash connect/apply\_crawler.sh} applies \texttt{crawler.yaml}, then runs \texttt{kubectl scale} and \texttt{kubectl set env}, then waits for the rollout (\texttt{--timeout=300s}). Total processes are $\mathrm{PODS}\times\mathrm{WORKERS}$. Extra processes stay idle if that product is larger than the partition count.
-  \item \texttt{bash logic/send\_urls.sh --input logic/inputs/path.json} publishes the 500 URLs. It waits until the new page files are at least the number sent and the lag of consumer group \texttt{crawler} is 0, then writes \texttt{output/kube-crawl-<PODS>x<WORKERS>.json}. The default wait is 1800~s, checked every 5~s.
+  \item connect/crawler.env sets PODS and WORKERS.
+  bash connect/apply\_crawler.sh applies crawler.yaml, then
+  runs kubectl scale and kubectl set env, then waits for
+  the rollout (--timeout=300s). Total processes are
+  $\mathrm{PODS}\times\mathrm{WORKERS}$. Extra processes stay idle if that
+  product is larger than the partition count.
+  \item bash logic/send\_urls.sh --input logic/inputs/path.json
+  publishes the 500 URLs. It waits until the new page files are at least the
+  number sent and the lag of consumer group crawler is 0, then writes
+  output/kube-crawl-<PODS>x<WORKERS>.json. The default wait is 1800~s,
+  checked every 5~s.
 \end{enumerate}
-\texttt{MAX\_DEPTH} is 0, so the scheduler is not started. Links found on a page are not fetched. Each process does one fetch and does not retry. Table~\ref{tab:kube-config} lists the settings that change the run. Pod count and process count are changed only in \texttt{crawler.env}, then \texttt{apply\_crawler.sh} is run again. There is no autoscaler.
+MAX\_DEPTH is 0, so the scheduler is not started. Links found on a
+page are not fetched. Each process does one fetch and does not retry.
+Table~\ref{tab:kube-config} lists the settings that change the run. Pod count
+and process count are changed only in crawler.env, then
+apply\_crawler.sh is run again. There is no autoscaler.
 \begin{table}[ht]
   \centering
   \caption{Crawler settings that control the Kubernetes run.}
@@ -85,30 +104,41 @@ kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-serv
     \toprule
     Setting & Role \\
     \midrule
-    \texttt{PODS} & Replica count. Two pods are used in the measured runs. \\
-    \texttt{WORKERS} & \texttt{python -m crawler.main} processes inside one pod. They share one cgroup. \\
-    \texttt{KAFKA\_BOOTSTRAP} & \texttt{kafka-0} and \texttt{kafka-1} on port 9092. \\
-    Group \texttt{crawler} & Manual commit after each message. \texttt{auto.offset.reset=earliest}. \\
-    \texttt{MAX\_DEPTH=0} & Do not crawl links found on a page. \\
-    \texttt{REQUEST\_TIMEOUT=10} & One HTTP timeout, in seconds. No retry. \\
-    Memory limit 768\,MiB & Request is 50\,mCPU and 128\,MiB. No CPU limit. This cap is why the lab cannot run many processes per pod. \\
-    Worker label & Required affinity on \texttt{node-role.kubernetes.io/worker}. Pods do not run on the master. \\
-    \texttt{nodeSelector} & \texttt{kubernetes.io/hostname: ubuntu26} pins every replica to worker~2. Remove it to place pods on both workers. \\
-    hostPath & \texttt{/var/lib/crawler-pages} on the node, mounted at \texttt{/opt/crawler/outputs}. One file per URL, named by SHA-256. \\
+    PODS & Replica count. Two pods are used in the measured runs. \\
+    WORKERS & python -m crawler.main processes inside one pod.
+      They share one cgroup. \\
+    KAFKA\_BOOTSTRAP &
+      kafka-0 and kafka-1 on port 9092. \\
+    Group crawler & Manual commit after each message.
+      auto.offset.reset=earliest. \\
+    MAX\_DEPTH=0 & Do not crawl links found on a page. \\
+    REQUEST\_TIMEOUT=10 & One HTTP timeout, in seconds. No retry. \\
+    Memory limit 768\,MiB & Request is 50\,mCPU and 128\,MiB. No CPU limit.
+      This cap is why the lab cannot run many processes per pod. \\
+    Worker label & Required affinity on
+      node-role.kubernetes.io/worker. Pods do not run on the master. \\
+    nodeSelector & kubernetes.io/hostname: ubuntu26 pins every
+      replica to worker~2. Remove it to place pods on both workers. \\
+    hostPath & /var/lib/crawler-pages on the node, mounted at
+      /opt/crawler/outputs. One file per URL, named by SHA-256. \\
     \bottomrule
   \end{tabular}
 \end{table}
-Rolling update uses \texttt{maxUnavailable: 1} and \texttt{maxSurge: 1}. Each new pod copies the code from the ConfigMap \texttt{crawler-src} and runs \texttt{pip install} before it joins the consumer group, so a rollout is slow. Old page files on the hostPath can be collected into the next summary, which is why the $2\times3$ result has 674 pages instead of 500.
+Rolling update uses maxUnavailable: 1 and maxSurge: 1.
+Each new pod copies the code from the ConfigMap crawler-src and runs
+pip install before it joins the consumer group, so a rollout is slow.
+Old page files on the hostPath can be collected into the next summary, which
+is why the $2\times3$ result has 674 pages instead of 500.
 
 \section{Experiment setup}
 
-Every run fetches the same 500 URLs. A run is counted by two times saved in the summary JSON: \texttt{total\_time\_seconds} and \texttt{average\_time\_per\_link\_seconds}.
+Every run fetches the same 500 URLs. A run is counted by two times saved in the summary JSON: total\_time\_seconds and average\_time\_per\_link\_seconds.
 
-The thread bottleneck series is the files \texttt{outputs/<n>\_worker.json} on the Windows machine, for $n$ from 1 to 500. Each file is one process and $n$ threads. Every file records 500 successes and 0 failures.
+The thread bottleneck series is the files outputs/<n>\_worker.json on the Windows machine, for $n$ from 1 to 500. Each file is one process and $n$ threads. Every file records 500 successes and 0 failures.
 
-The Kubernetes series is four files on the master, \texttt{kube-crawl-2x1.json} through \texttt{kube-crawl-2x4.json}. Each file is two pods. The process count is 2, 4, 6, and 8. The $2\times3$ file recorded 674 page files instead of 500, so that point is not a clean 500-URL run.
+The Kubernetes series is four files on the master, kube-crawl-2x1.json through kube-crawl-2x4.json. Each file is two pods. The process count is 2, 4, 6, and 8. The $2\times3$ file recorded 674 page files instead of 500, so that point is not a clean 500-URL run.
 
-The small thread series is four files on worker~2: \texttt{thread\_1\_worker.json},\allowbreak \texttt{thread\_2\_worker.json},\allowbreak \texttt{thread\_4\_worker.json}, and \texttt{thread\_8\_worker.json}. Each file records 500 successes and 0 failures.
+The small thread series is four files on worker~2: thread\_1\_worker.json,\allowbreak thread\_2\_worker.json,\allowbreak thread\_4\_worker.json, and thread\_8\_worker.json. Each file records 500 successes and 0 failures.
 
 \section{Results}
 
@@ -145,26 +175,29 @@ One thread takes 549.943~s, about 1.100~s per URL. By 100 threads the total time
       };
     \end{groupplot}
   \end{tikzpicture}
-  \caption{One-machine thread series from 25 to 500 threads. One thread (549.943~s, 1.0999~s per URL) is left off this scale. After 100 threads both curves stay flat.}
+  \caption{One-machine thread series from 25 to 500 threads. One thread
+  (549.943~s, 1.0999~s per URL) is left off this scale. After 100 threads
+  both curves stay flat.}
   \label{fig:thread-floor}
 \end{figure}
 
 \subsection{Kubernetes process count}
 
-Table~\ref{tab:kube-procs} and Figure~\ref{fig:kube-procs} use the master summaries. Two processes take 1313~s. Eight processes take 136~s. Total time and average time per URL both fall as the process count grows. At this small scale, eight processes are still much slower than the one-machine floor near 20~s. The lab could not place many more pods: worker~1 shares its memory with a Kafka broker, and each crawler pod has a 768~MiB memory limit.
+Table~\ref{tab:kube-procs} lists the Kubernetes results, and Figure~\ref{fig:kube-procs} compares total time for Kubernetes processes and worker~2 threads. Two processes take 1313~s, while eight take 136~s. At this small scale, eight Kubernetes processes are still much slower than the one-machine floor near 20~s. The lab could not place many more pods: worker~1 shares its memory with a Kafka broker, and each crawler pod has a 768~MiB memory limit.
 
 \begin{table}[ht]
   \centering
-  \caption{Two pods on two worker nodes. Process count is $\mathrm{PODS}\times\mathrm{WORKERS}$.}
+  \caption{Two pods on two worker nodes. Process count is
+  $\mathrm{PODS}\times\mathrm{WORKERS}$.}
   \label{tab:kube-procs}
-  \begin{tabular}{rrrr}
+  \begin{tabular}{rrr}
     \toprule
-    Processes & Pages & Total time (s) & Average per URL (s) \\
+    Processes & Total time (s) & Average per URL (s) \\
     \midrule
-    2 & 500 & 1313 & 2.626 \\
-    4 & 500 & 317 & 0.634 \\
-    6 & 674 & 385 & 0.571 \\
-    8 & 500 & 136 & 0.272 \\
+    2 & 1313 & 2.626 \\
+    4 & 317 & 0.634 \\
+    6 & 385 & 0.571 \\
+    8 & 136 & 0.272 \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -175,37 +208,28 @@ Table~\ref{tab:kube-procs} and Figure~\ref{fig:kube-procs} use the master summar
     \begin{axis}[
       width=0.92\textwidth,
       height=6.2cm,
-      xmin=1, xmax=9,
-      xlabel={Crawler processes ($\mathrm{PODS}\times\mathrm{WORKERS}$)},
+      xmin=2, xmax=8,
+      xtick={2,4,6,8},
+      xlabel={Number of processes or threads},
       ylabel={Total time (s)},
-      ymin=0, ymax=1450,
+      ymin=0, ymax=1400,
       grid=both,
       legend pos=north east,
       legend cell align=left,
     ]
-      \addplot[mark=*] coordinates {(2,1313) (4,317) (6,385) (8,136)};
-      \addlegendentry{Total time (left axis)}
-    \end{axis}
-    \begin{axis}[
-      width=0.92\textwidth,
-      height=6.2cm,
-      xmin=1, xmax=9,
-      ymin=0, ymax=3,
-      axis y line*=right,
-      axis x line=none,
-      ylabel={Average time per URL (s)},
-      xtick=\empty,
-    ]
-      \addplot[mark=square*] coordinates {(2,2.626) (4,0.634) (6,0.571) (8,0.272)};
+      \addplot[mark=*, thick] coordinates {(2,1313) (4,317) (6,385) (8,136)};
+      \addlegendentry{Kubernetes processes}
+      \addplot[mark=square*, thick] coordinates {(2,264.208) (4,137.921) (6,91.181) (8,71.450)};
+      \addlegendentry{Threads on worker~2}
     \end{axis}
   \end{tikzpicture}
-  \caption{Kubernetes runs with 2, 4, 6, and 8 processes. Circles and the left axis are total time. Squares and the right axis are average time per URL. The point at 6 processes uses 674 pages, not 500.}
+  \caption{Total crawl time for 2, 4, 6, and 8 Kubernetes processes and worker~2 threads. The 6-process Kubernetes run used 674 pages instead of 500, so it is not directly comparable.}
   \label{fig:kube-procs}
 \end{figure}
 
 \subsection{Small thread scale on worker~2}
 
-Table~\ref{tab:small-threads} uses the four thread files on worker~2. Time falls at every step: 523.165~s, 264.208~s, 137.921~s, and 71.450~s. The average per URL falls the same way, from 1.046~s to 0.143~s.
+Table~\ref{tab:small-threads} uses the five thread files on worker~2. Time falls at every step: 523.165~s, 264.208~s, 137.921~s, 91.181~s, and 71.450~s. The average per URL falls the same way, from 1.046~s to 0.143~s.
 
 \begin{table}[ht]
   \centering
@@ -215,9 +239,9 @@ Table~\ref{tab:small-threads} uses the four thread files on worker~2. Time falls
     \toprule
     Threads & Total time (s) & Average per URL (s) \\
     \midrule
-    1 & 523.165 & 1.0463 \\
     2 & 264.208 & 0.5284 \\
     4 & 137.921 & 0.2758 \\
+    6 & 91.181 & 0.1824 \\
     8 & 71.450 & 0.1429 \\
     \bottomrule
   \end{tabular}
