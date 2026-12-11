@@ -1,0 +1,446 @@
+# Run settings live in crawler.env (PODS, WORKERS). Apply them with
+# apply_crawler.sh. These Deployment defaults match that file.
+# Pods are spread across worker machines. One pod is not one worker:
+# each pod starts WORKERS crawler processes in consumer group "crawler".
+# config.json "workers" is only for run_local.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crawl
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crawler-src
+  namespace: crawl
+data:
+  requirements.txt: |
+    beautifulsoup4==4.15.0
+    confluent-kafka==2.16.0
+    requests==2.34.2
+  crawler__init__.py: |
+    # package marker
+  crawler_main.py: |
+    import json
+
+    import requests
+
+    from common.config import load_config
+    from common.kafka_client import flush, make_consumer, make_producer, publish
+    from common.url_utils import host_of
+    from crawler.fetcher import fetch
+    from crawler.parser import parse
+    from crawler.politeness import Politeness
+    from storage.output import write_page
+
+
+    def main() -> None:
+        cfg = load_config()
+        politeness = Politeness(cfg.user_agent, cfg.request_timeout)
+        consumer = make_consumer(cfg.kafka_bootstrap, "crawler", cfg.crawl_topic)
+        producer = make_producer(cfg.kafka_bootstrap)
+        try:
+            while True:
+                msg = consumer.poll(1.0)
+                if msg is None or msg.error():
+                    continue
+                _handle(cfg, politeness, producer, msg.value())
+                consumer.commit(message=msg)
+        finally:
+            consumer.close()
+
+
+    def _handle(cfg, politeness: Politeness, producer, raw: bytes) -> None:
+        try:
+            job = json.loads(raw)
+            url = job["url"]
+            depth = int(job["depth"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return
+        if not politeness.allow(url):
+            write_page(url, {"status": "blocked"})
+            return
+        try:
+            status, html = fetch(url, cfg.user_agent, cfg.request_timeout)
+        except requests.RequestException as exc:
+            # shortcut: a failed fetch is not retried, upgrade when failures need a budget
+            write_page(url, {"status": "failed", "error": str(exc)})
+            return
+        title, content, links = parse(html, url)
+        write_page(url, {"status": "done", "status_code": status, "title": title, "content": content})
+        for link in links:
+            # discovered-links stays keyed by hostname; crawl-urls is keyed by the full URL.
+            publish(
+                producer,
+                cfg.discovered_topic,
+                {"url": link, "depth": depth + 1},
+                host_of(link),
+            )
+        flush(producer)
+
+
+    if __name__ == "__main__":
+        main()
+  crawler_fetcher.py: |
+    import requests
+
+
+    def fetch(url: str, user_agent: str, timeout: float) -> tuple[int, str]:
+        # shortcut: 2xx bodies are stored as text, upgrade when non-HTML responses must be skipped
+        response = requests.get(url, timeout=timeout, headers={"User-Agent": user_agent})
+        if response.encoding == "ISO-8859-1":
+            response.encoding = response.apparent_encoding
+        return response.status_code, response.text if response.ok else ""
+  crawler_parser.py: |
+    import re
+
+    from bs4 import BeautifulSoup
+
+    from common.url_utils import normalize_url
+
+
+    def parse_book(html: str, url: str) -> dict[str, object]:
+        soup = BeautifulSoup(html, "html.parser")
+        title = soup.select_one(".product_main h1")
+        price = soup.select_one(".product_main .price_color")
+        availability = soup.select_one(".product_main .availability")
+        if title is None or price is None or availability is None:
+            raise ValueError("Page is missing book title, price or availability")
+        price_match = re.search(r"\d+\.\d{2}", price.get_text())
+        stock_match = re.search(r"\((\d+) available\)", availability.get_text())
+        if price_match is None:
+            raise ValueError("Invalid book price")
+        if stock_match is not None:
+            stock = int(stock_match.group(1))
+        elif "out of stock" in availability.get_text().lower():
+            stock = 0
+        else:
+            raise ValueError("Invalid book availability")
+        return {
+            "url": url,
+            "title": title.get_text(" ", strip=True),
+            "price_gbp": float(price_match.group()),
+            "stock": stock,
+        }
+
+
+    def parse(html: str, page_url: str) -> tuple[str, str, list[str]]:
+        soup = BeautifulSoup(html, "html.parser")
+        title = soup.title.get_text(" ", strip=True)[:300] if soup.title else ""
+        for tag in soup(["script", "style"]):
+            tag.decompose()
+        content = soup.get_text(" ", strip=True)[:8000]
+        links: list[str] = []
+        seen: set[str] = set()
+        for tag in soup.find_all("a", href=True):
+            url = normalize_url(tag["href"], page_url)
+            if url is None or url == page_url or url in seen:
+                continue
+            seen.add(url)
+            links.append(url)
+        return title, content, links
+  crawler_politeness.py: |
+    from urllib.parse import urlsplit
+    from urllib.robotparser import RobotFileParser
+
+    import requests
+
+
+    class Politeness:
+        def __init__(self, user_agent: str, timeout: float):
+            self._user_agent = user_agent
+            self._timeout = timeout
+            self._robots: dict[str, RobotFileParser] = {}
+
+        def allow(self, url: str) -> bool:
+            parts = urlsplit(url)
+            host = parts.netloc
+            parser = self._robots.get(host)
+            if parser is None:
+                parser = RobotFileParser()
+                robots_url = f"{parts.scheme}://{host}/robots.txt"
+                try:
+                    response = requests.get(
+                        robots_url,
+                        timeout=self._timeout,
+                        headers={"User-Agent": self._user_agent},
+                    )
+                    lines = response.text.splitlines() if response.ok else []
+                except requests.RequestException:
+                    lines = []
+                parser.parse(lines)
+                self._robots[host] = parser
+            return parser.can_fetch(self._user_agent, url)
+  common__init__.py: |
+    # package marker
+  common_config.py: |
+    import json
+    import os
+    from dataclasses import dataclass
+    from pathlib import Path
+
+
+    def load_batch_config(path: Path, workers: int | None = None) -> dict[str, object]:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise TypeError("config.json must contain a JSON object")
+        if workers is not None:
+            config["workers"] = workers
+        workers = config.get("workers")
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            raise ValueError("workers must be a positive integer")
+        limit = config.get("limit")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+            raise ValueError("limit must be null or a positive integer")
+        retries = config.get("retries", 2)
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ValueError("retries must be a non-negative integer")
+        for key in ("input", "output"):
+            value = config.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{key} must be a non-empty path string")
+            config[key] = (path.resolve().parent / value).resolve()
+        config["output"] = (config["output"] / f"{workers}_worker.json").resolve()
+        if config["input"] == config["output"]:
+            raise ValueError("Input and output must be different files")
+        config["limit"] = limit
+        config["retries"] = retries
+        return config
+
+
+    @dataclass(frozen=True)
+    class Config:
+        kafka_bootstrap: str
+        crawl_topic: str
+        discovered_topic: str
+        user_agent: str
+        max_depth: int
+        request_timeout: float
+
+
+    def load_config() -> Config:
+        return Config(
+            kafka_bootstrap=os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092"),
+            crawl_topic=os.environ.get("CRAWL_TOPIC", "crawl-urls"),
+            discovered_topic=os.environ.get("DISCOVERED_TOPIC", "discovered-links"),
+            user_agent=os.environ.get("USER_AGENT", "DistributedWebCrawler/0.1"),
+            max_depth=int(os.environ.get("MAX_DEPTH", "2")),
+            request_timeout=float(os.environ.get("REQUEST_TIMEOUT", "10")),
+        )
+  common_kafka_client.py: |
+    import json
+
+    from confluent_kafka import Consumer, Producer
+
+
+    def make_producer(bootstrap: str) -> Producer:
+        return Producer({"bootstrap.servers": bootstrap})
+
+
+    def make_consumer(bootstrap: str, group: str, topic: str) -> Consumer:
+        consumer = Consumer(
+            {
+                "bootstrap.servers": bootstrap,
+                "group.id": group,
+                "auto.offset.reset": "earliest",
+                "enable.auto.commit": False,
+            }
+        )
+        consumer.subscribe([topic])
+        return consumer
+
+
+    def publish(producer: Producer, topic: str, payload: dict[str, object], key: str) -> None:
+        producer.produce(topic, json.dumps(payload).encode(), key.encode())
+        producer.poll(0)
+
+
+    def flush(producer: Producer) -> None:
+        pending = producer.flush(10)
+        if pending:
+            raise RuntimeError(f"{pending} kafka messages were not delivered")
+  common_url_utils.py: |
+    from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+
+    def normalize_url(url: str, base: str | None = None) -> str | None:
+        raw = url.strip()
+        if not raw or raw.startswith("#"):
+            return None
+        if base:
+            raw = urljoin(base, raw)
+        try:
+            parts = urlsplit(raw)
+            port = parts.port
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        host = parts.hostname.lower()
+        default_port = (parts.scheme == "http" and port == 80) or (
+            parts.scheme == "https" and port == 443
+        )
+        netloc = host if port is None or default_port else f"{host}:{port}"
+        path = parts.path or "/"
+        if len(path) > 1:
+            path = path.rstrip("/")
+        query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+        return urlunsplit((parts.scheme, netloc, path, query, ""))
+
+
+    def host_of(url: str) -> str:
+        return urlsplit(url).hostname or ""
+  storage__init__.py: |
+    # package marker
+  storage_output.py: |
+    import json
+    from hashlib import sha256
+    from pathlib import Path
+
+    OUTPUT_DIR = Path(__file__).resolve().parents[2] / "outputs"
+
+
+    def write_output(path: Path, result: dict[str, object]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+    def write_page(url: str, data: dict[str, object]) -> None:
+        # Each Kafka URL has its own file so workers do not overwrite other URLs.
+        filename = sha256(url.encode()).hexdigest() + ".json"
+        write_output(OUTPUT_DIR / "pages" / filename, {"url": url, **data})
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crawler
+  namespace: crawl
+  labels:
+    app: crawler
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Both pods target ubuntu26 only; allow brief surge while rolling.
+      maxUnavailable: 1
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: crawler
+  template:
+    metadata:
+      labels:
+        app: crawler
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ubuntu26
+      restartPolicy: Always
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/worker
+                    operator: Exists
+      containers:
+        - name: crawler
+          image: python:3.12-slim
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -eu
+              CM=/opt/crawler/cm
+              SRC=/opt/crawler/src
+              mkdir -p "$SRC/crawler" "$SRC/common" "$SRC/storage"
+              cp "$CM/crawler__init__.py" "$SRC/crawler/__init__.py"
+              cp "$CM/crawler_main.py" "$SRC/crawler/main.py"
+              cp "$CM/crawler_fetcher.py" "$SRC/crawler/fetcher.py"
+              cp "$CM/crawler_parser.py" "$SRC/crawler/parser.py"
+              cp "$CM/crawler_politeness.py" "$SRC/crawler/politeness.py"
+              cp "$CM/common__init__.py" "$SRC/common/__init__.py"
+              cp "$CM/common_config.py" "$SRC/common/config.py"
+              cp "$CM/common_kafka_client.py" "$SRC/common/kafka_client.py"
+              cp "$CM/common_url_utils.py" "$SRC/common/url_utils.py"
+              cp "$CM/storage__init__.py" "$SRC/storage/__init__.py"
+              cp "$CM/storage_output.py" "$SRC/storage/output.py"
+              pip install --no-cache-dir -r "$CM/requirements.txt"
+              workers="${WORKERS:-4}"
+              case "$workers" in
+                ''|*[!0-9]*) echo "WORKERS must be a positive integer" >&2; exit 1 ;;
+              esac
+              count=$((10#$workers))
+              if [ "$count" -lt 1 ]; then
+                echo "WORKERS must be a positive integer" >&2
+                exit 1
+              fi
+              pids=()
+              stop_children() {
+                for pid in "${pids[@]+"${pids[@]}"}"; do
+                  kill -TERM "$pid" 2>/dev/null || true
+                done
+                wait || true
+              }
+              on_signal() {
+                trap - TERM INT
+                stop_children
+                exit 143
+              }
+              trap on_signal TERM INT
+              i=0
+              while [ "$i" -lt "$count" ]; do
+                python -m crawler.main &
+                pids+=("$!")
+                i=$((i + 1))
+              done
+              set +e
+              wait -n
+              status=$?
+              set -e
+              trap - TERM INT
+              stop_children
+              if [ "$status" -eq 0 ]; then
+                exit 1
+              fi
+              exit "$status"
+          env:
+            # Default processes per pod. Change WORKERS in crawler.env, then run apply_crawler.sh.
+            - name: WORKERS
+              value: "4"
+            - name: PYTHONPATH
+              value: /opt/crawler/src
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: KAFKA_BOOTSTRAP
+              value: kafka-0.kafka-service.kafka.svc.cluster.local:9092,kafka-1.kafka-service.kafka.svc.cluster.local:9092
+            - name: CRAWL_TOPIC
+              value: crawl-urls
+            - name: DISCOVERED_TOPIC
+              value: discovered-links
+            - name: MAX_DEPTH
+              value: "0"
+            - name: USER_AGENT
+              value: DistributedWebCrawler/0.1
+            - name: REQUEST_TIMEOUT
+              value: "10"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: src
+              mountPath: /opt/crawler/cm
+              readOnly: true
+            - name: pages
+              mountPath: /opt/crawler/outputs
+      volumes:
+        - name: src
+          configMap:
+            name: crawler-src
+        - name: pages
+          hostPath:
+            path: /var/lib/crawler-pages
+            type: DirectoryOrCreate

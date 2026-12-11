@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize(
     ("role", "entrypoint", "args"),
     [
-        ("mater", "logic/seed.py", ["--help"]),
-        ("woker", "logic/src/main.py", ["--help"]),
+        ("master", "logic/seed.py", ["--help"]),
+        ("worker", "logic/src/main.py", ["--help"]),
     ],
 )
 def test_role_cli_is_independent_after_copy(tmp_path, role, entrypoint, args):
@@ -41,9 +41,9 @@ def test_master_rejects_invalid_urls_before_contacting_kafka(tmp_path):
     data = tmp_path / "urls.json"
     data.write_text('["https://example.com", 123]', encoding="utf-8")
     completed = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "mater/logic/seed.py"), "--input", str(data)],
+        [sys.executable, "-B", str(ROOT / "master/logic/seed.py"), "--input", str(data)],
         check=False,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "mater/logic/src")},
+        env={**os.environ, "PYTHONPATH": str(ROOT / "master/logic/src")},
         capture_output=True,
         text=True,
         timeout=15,

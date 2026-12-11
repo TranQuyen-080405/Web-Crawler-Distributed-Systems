@@ -7,6 +7,12 @@ from scheduler.frontier import Frontier
 
 def main() -> None:
     cfg = load_config()
+    print(
+        "Scheduler process started: consumer group scheduler, "
+        f"topic {cfg.discovered_topic} -> {cfg.crawl_topic}, "
+        f"MAX_DEPTH={cfg.max_depth}, bootstrap={cfg.kafka_bootstrap}",
+        flush=True,
+    )
     producer = make_producer(cfg.kafka_bootstrap)
     frontier = Frontier(producer, cfg.crawl_topic, cfg.max_depth)
     consumer = make_consumer(cfg.kafka_bootstrap, "scheduler", cfg.discovered_topic)

@@ -1,10 +1,15 @@
 \section{Introduction}
 
-A web crawler downloads web pages and extracts useful data. This project studies
-how the number of concurrent workers and physical machines affects crawling
-performance. We first measure a local Python crawler, then plan to compare the
-same workload on one and two physical machines. Docker and Kubernetes support
-repeatable deployment and worker scaling.
+A web crawler downloads web pages and extracts useful data. This project
+compares two ways of running the same URL list. On one machine, worker threads
+share a single process, so the crawl is limited by that machine's CPU, memory,
+and network. On several machines, each worker is a separate process. Those
+processes no longer share one machine, and together the machines can provide
+more bandwidth than a single host. The comparison looks at two effects: how
+the number of processes changes completion time, and whether the extra
+bandwidth of multiple machines raises throughput beyond the limit of one
+machine. Docker and Kubernetes place the processes on the machines so the same
+workload can be repeated.
 
 \section{Hypothesis and Motivation}
 
@@ -56,79 +61,217 @@ the cached \texttt{robots.txt} rules, downloads its assigned pages, and extracts
 the book title, price, and stock. Failed requests are retried up to the configured
 limit. Results and errors are saved in a JSON file named after the worker count.
 
-For the proposed two-Pod experiment, an Indexed Kubernetes Job can give each
-Pod a different index. The URL list can then be split as follows:
+The Kubernetes crawler does not cut the list in half inside a Job. The seed
+publishes each URL to the topic \texttt{crawl-urls} and uses the full URL as
+the message key. Kafka then places the URL in one partition. A crawler process
+receives whole partitions, not a slice chosen by a pod index.
+
+\subsection{Threads in one process and crawler processes}
+
+The local program and the Kubernetes crawler both take a worker count, but
+they divide URLs in different ways.
+
+The local entry point is \texttt{worker/logic/run\_local.sh}. It starts one
+Python process, \texttt{src/main.py}, which reads the whole list in
+\texttt{inputs/path.json}. The scheduler cuts that list into strides,
+\texttt{jobs[i::workers]}, and runs one thread per stride with
+\texttt{pqdm.threads}. Each thread calls \texttt{crawler.worker.crawl}. All
+threads share the process memory. When they finish, the process writes one
+file, \texttt{outputs/<workers>\_worker.json}. Four threads are four callers
+inside that single process. They never join a Kafka consumer group, so they
+cannot take extra partitions. Figure~\ref{fig:crawl-threads} shows this
+case: the four threads stay inside one process and write one shared result.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/crawl-threads.png}
+  \caption{Four threads share one process and one URL list. Their results
+  are written as a single page.}
+  \label{fig:crawl-threads}
+\end{figure}
+
+The Kubernetes crawler does not start those threads. Each pod runs
+\texttt{python -m crawler.main} once for every value of \texttt{WORKERS}.
+Each of those processes is one member of the consumer group \texttt{crawler}.
+Kafka gives each member whole partitions of the topic \texttt{crawl-urls}.
+A process polls one URL at a time from the partitions it owns and writes one
+JSON file per URL, named by the SHA-256 of the URL. Extra threads inside one
+\texttt{crawler.main} process would not receive more partitions, because the
+group counts processes, not threads.
+
+Figure~\ref{fig:crawl-processes} is a small example. The topic has eight
+partitions, P0 to P7. One pod starts four \texttt{crawler.main} processes, so
+each process receives two partitions. \texttt{seed.py} publishes a URL with
+the full URL as the message key, and Kafka places that URL in the partition
+given by the hash of the key. Process~1 reads only P0 and P1. It never sees a
+URL that landed in P6 or P7. If the pod started only one \texttt{crawler.main}
+process, that process would own all eight partitions and would still fetch
+only one URL at a time. Four processes fetch from four disjoint sets of
+partitions at the same time.
+
+The running cluster uses the same rule with larger numbers. Topic
+\texttt{crawl-urls} has 500 partitions. Two pods run four processes each, so
+the group has eight consumers. One measurement assigned 251 partitions to the
+pod on worker~1 and 249 partitions to the pod on worker~2.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/crawl-processes.png}
+  \caption{Four processes stay separate. Each process owns one pair of
+  partitions and writes its own pages.}
+  \label{fig:crawl-processes}
+\end{figure}
+
+\subsection{Cluster deployment}
+
+The running system is a kubeadm cluster with three nodes: the master, worker~1,
+and worker~2. Kafka stores the URL queue. For the process survey the topic
+\texttt{crawl-urls} has 500 partitions. The crawler is a Deployment. Each pod
+uses the image \texttt{python:3.12-slim}, reads the crawler source from a
+ConfigMap, and starts one \texttt{crawler.main} process per configured worker.
+The pod count and the process count are values the operator writes before
+applying the Deployment. They are not computed from the number of waiting URLs.
+Pods are allowed only on worker nodes, and a fixed spread rule prefers
+different hosts. The operator changes that count and those placement rules by
+hand. Each process writes one JSON file per URL on the node
+that runs it. The scheduler on the master is set to maximum depth 0, so the
+seed URLs are fetched and links found on those pages are not crawled further.
+
+The local Dockerfile packages the thread program. The cluster pods do not run
+that image.
+
+The partition check used two pods with four processes each. The process timing
+survey will be run again; its results are not included yet.
+
+\subsection{Commands to run, check, and read results}
+
+The commands use names instead of a fixed count.
+\begin{itemize}
+  \item \texttt{PODS}: how many crawler pods the operator asks for. The operator
+        writes this value. The cluster does not add pods when the queue grows.
+  \item \texttt{WORKERS}: how many \texttt{crawler.main} processes the operator
+        asks each pod to start. The operator writes this value as well.
+  \item \texttt{THREADS}: how many threads the single local process starts.
+  \item \texttt{INPUT}: the JSON file that holds the URL list to crawl.
+  \item \texttt{MAX\_DEPTH}: the deepest extra link level the scheduler may
+        publish. Zero means only the URLs in \texttt{INPUT} are fetched.
+  \item \texttt{PAGE\_DIR}: the directory on a worker node where each fetched
+        URL becomes one JSON file. The file name is the SHA-256 of that URL.
+  \item \texttt{OUTPUT}: the summary JSON written on the master after a crawl,
+        named \texttt{kube-crawl-<PODS>x<WORKERS>.json} under \texttt{master/output}.
+  \item \texttt{LAG}: how many messages in a partition the consumer group has
+        not committed yet.
+\end{itemize}
+
+On the master, from the \texttt{master} directory, the Kubernetes run is:
 \begin{verbatim}
-index = int(os.environ["JOB_COMPLETION_INDEX"])
-urls = urls[index::2]
+bash connect/apply_crawler.sh
+bash logic/run.sh
+bash logic/send_urls.sh --input "$INPUT"
 \end{verbatim}
-With 500 URLs, each Pod receives 250 URLs. Worker threads inside each Pod process
-that subset. This split is proposed in the notes and is not yet part of the
-local scheduler.
+These commands do not scale the crawl to demand. \texttt{apply\_crawler.sh}
+is the pod setup. The operator writes \texttt{PODS}, \texttt{WORKERS}, and the
+placement rules, then runs that script. It sets the Deployment replica count
+to \texttt{PODS}, sets the process count inside each pod to \texttt{WORKERS},
+and waits until the pods are up. After a change to those settings, the same
+script is run again. Nothing watches queue length, CPU, or \texttt{LAG} and
+then creates more pods.
 
-\reporttodo{Implement the indexed URL split and save each Pod's results
-separately before merging them.}
+The placement rules are also written by the operator, not chosen at run time
+from the load. Pods are required to land on nodes labeled as workers. A spread
+rule asks the scheduler to keep the number of crawler pods on each host within
+a fixed skew. That rule does not raise \texttt{PODS}. If the requested pods
+cannot be spread evenly, the rule still allows them to be placed.
 
-\subsection{Docker and Kubernetes deployment}
+\texttt{run.sh} is not a pod update. It starts one scheduler process and keeps
+that process in the foreground. The scheduler reads newly discovered links and
+republishes a link only when its depth is within \texttt{MAX\_DEPTH}. Run it
+when no scheduler is already running. After a change to the scheduler
+settings, stop the old process and run \texttt{run.sh} again so the new
+process reads the new settings. Starting a second copy while the first is
+alive puts two members in the same consumer group. \texttt{send\_urls.sh}
+publishes every URL in \texttt{INPUT} to the topic \texttt{crawl-urls}, waits
+until the crawl is finished, and copies this run's page files into
+\texttt{OUTPUT}. It does not start pods and it does not need to be repeated in
+order to apply a new \texttt{PODS} or \texttt{WORKERS} value.
 
-Docker packages the application and its dependencies into an image. Kubernetes
-starts Pods from that image and schedules them on nodes. The existing Dockerfile
-includes the Python code, dependencies, input, and configuration.
+The local thread run, from the \texttt{worker} directory, does not use
+Kubernetes or Kafka:
+\begin{verbatim}
+bash logic/run_local.sh --workers "$THREADS"
+\end{verbatim}
+One process reads \texttt{INPUT}, splits it across \texttt{THREADS} threads,
+and writes a single file \texttt{outputs/\$THREADS\_worker.json}. That file
+holds how many URLs were attempted, how many succeeded, how many failed, and
+the completion time.
 
-The notes propose a Job with two completions and two Pods running in parallel.
-Pod placement rules are intended to spread the work across nodes. A k3d cluster
-can demonstrate multiple container nodes on one computer, but this still shares
-one physical machine. The two-machine experiment needs workers placed on two
-separate physical hosts, for example through K3s.
+Checks on the master:
+\begin{verbatim}
+kubectl get nodes -o wide
+kubectl get pods -A -o wide
+pgrep -af 'python.*-m scheduler.main'
+kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh \
+  --bootstrap-server localhost:9092 --describe --group crawler
+kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh \
+  --bootstrap-server localhost:9092 --describe --group scheduler
+\end{verbatim}
+The node list shows whether each machine is Ready. The pod list shows which
+node runs each crawler pod and each Kafka broker. \texttt{pgrep} shows whether
+the scheduler process is still alive. The two \texttt{describe} commands show
+which process owns which partitions, and \texttt{LAG} shows whether messages
+are still waiting.
 
-\reporttodo{Add the final Job manifest and deployment commands. Verify that
-one crawler Pod runs on each physical host.}
-
-\subsection{Worker scaling and a fair comparison}
-
-Increasing threads inside a Pod, increasing the number of Pods, and adding a
-physical machine are different changes. To isolate the effect of machine count,
-keep the total concurrency fixed. For example, use two Pods with 200 workers
-each in both tests: first place both Pods on one machine, then place one Pod on
-each of two machines. Keep the URL list, retry policy, and software unchanged.
+Checks on each worker:
+\begin{verbatim}
+pgrep -af 'python -m crawler.main'
+ls "$PAGE_DIR" | wc -l
+\end{verbatim}
+The process list should show \texttt{WORKERS} copies of \texttt{crawler.main}
+for every crawler pod on that node. The file count is how many URLs that node
+has written. \texttt{send\_urls.sh} waits until crawler \texttt{LAG} is 0 and enough new
+page files exist, then writes one summary file \texttt{OUTPUT}. That file
+stores the requested link count, the crawled link counts, the total run time,
+and the run time of each pod. No second collect command is needed. When a
+local thread run finishes, open \texttt{outputs/\$THREADS\_worker.json}
+instead. The two runs do not write to the same place.
 
 \section{Practical Implementation Results}
 
-\subsection{Available local measurements}
+The thread series crawls 500 URLs. Every run reports 500 successes and 0
+failures. The thread times are the saved totals in \texttt{outputs/}.
 
-The current saved results contain 21 worker configurations: 1 worker, then 25
-through 500 workers in steps of 25. Each file reports 500 successful URLs and
-zero failed URLs. Selected completion times are:
-\begin{itemize}
-  \item 1 worker: 549.943 seconds.
-  \item 400 workers: 21.523 seconds.
-  \item 500 workers: 21.380 seconds.
-\end{itemize}
-These values come from the current files in \texttt{outputs/}. The 500-worker
-value differs from the earlier 92-second observation in the notes; the two
-measurements must be kept separate until their test conditions are documented.
+\subsection{One machine, many threads}
 
-The current batch script runs five groups with at most five crawler processes
-at once. Each group has about 1,050 configured workers in total and finishes
-before the next group starts. These processes share the same machine, so their
-timings can be affected by competition for resources.
+\begin{table}[ht]
+  \centering
+  \caption{Completion time on one machine. Threads share one process.}
+  \label{tab:local-threads}
+  \begin{tabular}{rrrr}
+    \hline
+    Threads & Seconds & Threads & Seconds \\
+    \hline
+    1 & 549.943 & 275 & 22.2109 \\
+    25 & 29.4608 & 300 & 22.3851 \\
+    50 & 27.6996 & 325 & 22.7031 \\
+    75 & 27.2022 & 350 & 22.0618 \\
+    100 & 22.9137 & 375 & 19.5192 \\
+    125 & 23.6227 & 400 & 21.523 \\
+    150 & 23.6066 & 425 & 17.9619 \\
+    175 & 23.4822 & 450 & 22.191 \\
+    200 & 22.1824 & 475 & 21.7774 \\
+    225 & 21.8624 & 500 & 21.38 \\
+    250 & 23.0197 & & \\
+    \hline
+  \end{tabular}
+\end{table}
 
-\reporttodo{Record CPU, RAM, network setup, and the run conditions for the saved
-JSON files. Repeat each configuration alone and report the mean and variation.}
+One thread takes 549.943 seconds. At 25 threads the time is already 29.4608
+seconds. From 100 threads onward the time stays between 17.9619 and 23.6227
+seconds. The shortest saved run is 425 threads.
 
-\subsection{Two-machine evaluation and remaining work}
+\subsection{Kubernetes, many processes}
 
-The notes do not yet contain measured results from two physical machines.
-Compare total completion time, successful URLs per second, error rate, and
-network, CPU, and RAM usage. For a complete distributed batch, measure wall-clock
-time from starting the batch until both Pods finish. Throughput is the total
-number of successful URLs divided by that time.
-
-\reporttodo{Run the same workload and total worker count on one and two physical
-machines. Add the measured times, throughput, error rates, and resource usage.}
-
-\reporttodo{Add Pod placement and completion logs, then state whether the
-measurements support the bandwidth hypothesis.}
+The process survey will be run again. Its results will be added here.
 
 
 

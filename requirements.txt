@@ -1,1 +1,1 @@
--r woker/logic/requirements.txt
+-r worker/logic/requirements.txt

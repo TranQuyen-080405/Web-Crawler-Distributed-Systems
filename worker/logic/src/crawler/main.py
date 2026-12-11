@@ -13,6 +13,11 @@ from storage.output import write_page
 
 def main() -> None:
     cfg = load_config()
+    print(
+        "Crawler process started: consumer group crawler, "
+        f"topic {cfg.crawl_topic}, bootstrap={cfg.kafka_bootstrap}",
+        flush=True,
+    )
     politeness = Politeness(cfg.user_agent, cfg.request_timeout)
     consumer = make_consumer(cfg.kafka_bootstrap, "crawler", cfg.crawl_topic)
     producer = make_producer(cfg.kafka_bootstrap)
@@ -46,6 +51,7 @@ def _handle(cfg, politeness: Politeness, producer, raw: bytes) -> None:
     title, content, links = parse(html, url)
     write_page(url, {"status": "done", "status_code": status, "title": title, "content": content})
     for link in links:
+        # discovered-links stays keyed by hostname; crawl-urls is keyed by the full URL.
         publish(
             producer,
             cfg.discovered_topic,

@@ -47,8 +47,12 @@ metadata:
   namespace: kafka
 spec:
   serviceName: kafka-service
-  replicas: 2
+  # kafka-0 stays on worker and kafka-1 stays on master. OnDelete stops a
+  # template change from recreating them. kafka-2 is the extra broker.
+  replicas: 3
   podManagementPolicy: Parallel
+  updateStrategy:
+    type: OnDelete
   selector:
     matchLabels:
       app: kafka
@@ -58,14 +62,13 @@ spec:
         app: kafka
     spec:
       affinity:
+        # One Kafka pod per node, so the new pod schedules on ubuntu26.
         podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: kafka
-                topologyKey: kubernetes.io/hostname
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: kafka
+              topologyKey: kubernetes.io/hostname
       containers:
         - name: kafka
           image: apache/kafka:4.1.2
@@ -74,10 +77,25 @@ spec:
             - |
               NODE_ID=${HOSTNAME##*-}
               CLUSTER_ID="uhaGgVSiR3W05yPkn_pKgw"
-              cat /kafka/config/base.properties > /tmp/server.properties
-              echo "node.id=$NODE_ID" >> /tmp/server.properties
-              EXTERNAL_PORT=$((30092 + NODE_ID))
-              echo "advertised.listeners=INTERNAL://${HOSTNAME}.kafka-service.kafka.svc.cluster.local:9092,EXTERNAL://__MASTER_IP__:$EXTERNAL_PORT" >> /tmp/server.properties
+              # Node 2 is a broker only. The static voter set stays 0 and 1.
+              if [ "$NODE_ID" = "2" ]; then
+                cat > /tmp/server.properties <<EOF
+              process.roles=broker
+              node.id=${NODE_ID}
+              controller.listener.names=CONTROLLER
+              controller.quorum.voters=0@kafka-0.kafka-service.kafka.svc.cluster.local:9093,1@kafka-1.kafka-service.kafka.svc.cluster.local:9093
+              listeners=INTERNAL://:9092,EXTERNAL://:9094
+              advertised.listeners=INTERNAL://${HOSTNAME}.kafka-service.kafka.svc.cluster.local:9092,EXTERNAL://__MASTER_IP__:$((30092 + NODE_ID))
+              listener.security.protocol.map=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+              inter.broker.listener.name=INTERNAL
+              log.dirs=/var/lib/kafka/data
+              EOF
+              else
+                cat /kafka/config/base.properties > /tmp/server.properties
+                echo "node.id=$NODE_ID" >> /tmp/server.properties
+                EXTERNAL_PORT=$((30092 + NODE_ID))
+                echo "advertised.listeners=INTERNAL://${HOSTNAME}.kafka-service.kafka.svc.cluster.local:9092,EXTERNAL://__MASTER_IP__:$EXTERNAL_PORT" >> /tmp/server.properties
+              fi
               /opt/kafka/bin/kafka-storage.sh format --ignore-formatted -t "$CLUSTER_ID" -c /tmp/server.properties
               exec /opt/kafka/bin/kafka-server-start.sh /tmp/server.properties
           ports:
@@ -137,3 +155,18 @@ spec:
       port: 9094
       targetPort: 9094
       nodePort: 30093
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-external-2
+  namespace: kafka
+spec:
+  type: NodePort
+  selector:
+    statefulset.kubernetes.io/pod-name: kafka-2
+  ports:
+    - name: external
+      port: 9094
+      targetPort: 9094
+      nodePort: 30094

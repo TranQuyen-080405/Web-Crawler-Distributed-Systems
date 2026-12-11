@@ -1,59 +1,62 @@
 # Distributed Web Crawler
 
-Hai gói triển khai độc lập trên Ubuntu 24.04:
+Crawler phân tán chạy trên Kubernetes và Kafka. Repo có hai gói triển khai
+độc lập; mỗi máy chỉ cần tải gói của vai trò mình:
 
-- [mater/](mater/README.md): mang sang máy master; setup Kubernetes/Kafka, chạy scheduler và gửi URL.
-- [woker/](woker/README.md): mang sang máy worker; join cluster, kết nối Kafka và chạy crawler.
+- [master/](master/README.md): control plane Kubernetes, Kafka, Deployment crawler, gửi URL, gom kết quả, monitor, khảo sát.
+- [worker/](worker/README.md): join cluster, chạy pod crawler, bản crawler nhiều thread trên một máy.
 
-Giữ tên thư mục `mater` và `woker` theo yêu cầu. Mỗi gói có `config.env` và
-ba phần `setup/`, `connect/`, `logic/`; không import mã nguồn từ gói còn lại.
-Cần Internet để cài packages/images và mạng cho hai máy giao tiếp.
+```text
+            ┌──────────────────────────────┐
+            │ master 192.168.56.10         │
+            │ control plane, kafka-1       │
+            │ send_urls.sh, monitor :8088  │
+            └──────┬────────────────┬──────┘
+          host-only│                │route qua máy host
+   ┌───────────────┴──────┐  ┌──────┴────────────────┐
+   │ worker 192.168.56.11 │  │ ubuntu26 192.168.1.21 │
+   │ kafka-0, pod crawler │  │ kafka-2, pod crawler  │
+   └──────────────────────┘  └───────────────────────┘
+```
 
-## Thứ tự triển khai
+## Tải gói
 
-Hướng dẫn đầy đủ được viết theo [Distributed System — Lab 1](docs/Distributed_System__Lab_1.pdf).
-Mỗi README có lệnh, kết quả **Đạt / Chưa đạt** ở từng bước và phần xử lý lỗi ở cuối.
-Đi theo thứ tự phối hợp dưới đây; chỉ chuyển bước khi kiểm tra đã đạt:
+Trên máy master:
 
-1. Cả hai máy: cấu hình IP, hostname, môi trường, reboot và Python — master M0–M5, worker W0–W5.
-2. Master: tạo control plane, kubeconfig, CNI và join command — M6.
-3. Worker: nhận join command và join; master xác nhận hai node Ready — W6, M7.
-4. Master tạo Nginx hai replicas; cả hai máy thử NodePort và kiểm tra Pod trên hai node — M8, W7.
-5. Master tạo storage, namespace, hai Kafka broker/PVC và topic; hai máy kiểm tra endpoint — M9, W8.
-6. Master gửi, worker nhận đủ 10 message qua topic kiểm tra riêng — M10, W8.
-7. Chạy scheduler và crawler; gửi một URL, kiểm tra file mới và HTTP 2xx — M11, W9.
-8. Chờ hai bên chuẩn bị thư mục kết quả mới, so file đầu vào và xác nhận sẵn sàng; sau đó gửi 500 URL, kiểm tra kết quả và consumer lag — M12, W10.
-9. Nếu cần benchmark local nhiều thread: theo W11; theo dõi tài nguyên và dừng ứng dụng đúng cách ở M12, W12.
+```bash
+curl -fsSL https://raw.githubusercontent.com/TranQuyen-080405/Distributed-Web-Crawler/main/master/download.sh | bash
+```
 
-Mọi lệnh chạy trong thư mục vai trò trên đúng máy. README mỗi gói đủ dùng khi
-chép riêng sang máy khác. Không cần chép repository hoặc PDF theo để làm các bước.
-Nếu cluster/Kafka đã có, xác nhận đúng IP, node, topic và listener trước khi bỏ qua
-các bước tạo; vẫn thực hiện kiểm tra Nginx, Kafka và crawler.
+Trên mỗi máy worker:
 
-## Chạy thí nghiệm local
+```bash
+curl -fsSL https://raw.githubusercontent.com/TranQuyen-080405/Distributed-Web-Crawler/main/worker/download.sh | bash
+```
 
-Crawler một máy vẫn nằm trong `woker/logic/`, dùng `config.json` và 500 URL đi kèm.
-Xem phần Local benchmark trong [README worker](woker/README.md).
+## Thứ tự phối hợp
 
-Từ repository dùng môi trường phát triển:
+| Bước | Master | Worker |
+|------|--------|--------|
+| 1 | Sửa `config.env`, chạy `setup/01..02`, reboot, `setup/03` | Sửa `config.env`, chạy `setup/01..02`, reboot, `setup/03` |
+| 2 | `connect/01_init_cluster.sh`, gửi `join-command.txt` cho worker | Chờ file join |
+| 3 | Chờ worker join | `connect/01_join_cluster.sh` |
+| 4 | Gắn nhãn worker, kiểm tra các node `Ready` | |
+| 5 | `connect/03_kafka.sh`, `connect/04_check_kafka.sh` | `connect/02_check_kafka.sh` |
+| 6 | Sửa `connect/crawler.env`, chạy `connect/apply_crawler.sh` | Pod crawler tự chạy |
+| 7 | `logic/send_urls.sh --input ...`, đọc `output/kube-crawl-PxW.json` | Có thể chạy `logic/run_local.sh` để so sánh |
+
+Chi tiết từng bước, lệnh kiểm tra, cách bật lại IP và lỗi thường gặp nằm
+trong README của từng gói. Worker ở mạng khác master có mục riêng trong cả hai README.
+
+## Phần còn lại của repo
+
+- `latex/`: mã nguồn báo cáo.
+- `docs/`: ghi chú dự án và đề bài lab.
+- `outputs/`: số liệu đo bằng crawler nhiều thread trên một máy, dùng cho báo cáo.
+- `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: kiểm tra mã nguồn trên máy phát triển.
 
 ```powershell
 uv sync
-uv run python woker/logic/src/main.py --workers 200
 uv run pytest
-uv run ruff check mater/logic woker/logic tests
+uv run ruff check master/logic worker/logic tests
 ```
-
-Trên Windows, file batch đã chuyển thành `woker/logic/run.bat`;
-tạo môi trường `woker/.venv` theo README worker trước khi chạy.
-
-## Tài liệu và dữ liệu giữ lại
-
-- `latex/`: mã báo cáo.
-- `docs/`: ghi chú dự án.
-- `outputs/`: số liệu thí nghiệm đã có, giữ để viết báo cáo.
-- `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: kiểm tra và phát triển tại repository.
-
-Các lần chạy mới ghi vào `woker/logic/outputs/`.
-Các script cài môi trường chỉ dùng trên máy Ubuntu đích; không cần chạy chúng
-để sửa mã nguồn hoặc chạy unit tests.

@@ -7,4 +7,4 @@ if [[ -n "${SUDO_USER:-}" ]]; then
     chown "$SUDO_USER:$(id -gn "$SUDO_USER")" "$ROOT/connect/join-command.txt"
 fi
 echo "Created connect/join-command.txt (valid for 2 hours)."
-echo "Copy this file to woker/connect/ on the worker."
+echo "Copy this file to worker/connect/ on the worker."

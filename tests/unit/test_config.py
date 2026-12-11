@@ -100,7 +100,7 @@ def test_invalid_worker_override_is_rejected(tmp_path, workers):
 
 
 def test_cli_rejects_non_numeric_workers_before_crawling():
-    entrypoint = Path(__file__).resolve().parents[2] / "woker/logic/src/main.py"
+    entrypoint = Path(__file__).resolve().parents[2] / "worker/logic/src/main.py"
     completed = subprocess.run(
         [sys.executable, "-B", str(entrypoint), "--workers", "invalid"],
         check=False,

@@ -25,8 +25,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["woker/logic/src"]
+pythonpath = ["worker/logic/src"]
 
 [tool.ruff]
 line-length = 100
-src = ["mater/logic/src", "woker/logic/src", "tests"]
+src = ["master/logic/src", "worker/logic/src", "tests"]

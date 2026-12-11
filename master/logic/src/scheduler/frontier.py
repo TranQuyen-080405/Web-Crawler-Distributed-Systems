@@ -1,5 +1,5 @@
 from common.kafka_client import flush, publish
-from common.url_utils import host_of, normalize_url
+from common.url_utils import normalize_url
 
 
 class Frontier:
@@ -14,10 +14,10 @@ class Frontier:
         url = normalize_url(raw_url, base)
         if url is None or depth > self._max_depth:
             return False
-        host = host_of(url)
         if url in self._seen:
             return False
-        publish(self._producer, self._topic, {"url": url, "depth": depth}, host)
+        # Full URL, not hostname: one site must be able to fill every crawl-urls partition.
+        publish(self._producer, self._topic, {"url": url, "depth": depth}, url)
         flush(self._producer)
         self._seen.add(url)
         return True

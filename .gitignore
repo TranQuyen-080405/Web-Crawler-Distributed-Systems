@@ -4,7 +4,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 **/connect/join-command.txt
-mater/.venv/
-woker/.venv/
-woker/logic/outputs/
+master/.venv/
+worker/.venv/
+worker/logic/outputs/
+master/output/
+master/monitor/.askpass
+master/monitor/.sshpass
 *.log

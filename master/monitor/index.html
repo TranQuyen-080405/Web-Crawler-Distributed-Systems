@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crawl monitor</title>
+  <style>
+    body { font-family: sans-serif; margin: 28px; color: #222; background: #f4f4f2; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 15px; margin: 22px 0 8px; }
+    p { margin: 0; color: #555; font-size: 13px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 16px; }
+    .card { background: #fff; border: 1px solid #ddd; padding: 12px; }
+    .card span { display: block; color: #666; font-size: 12px; }
+    .card strong { display: block; margin-top: 4px; font-size: 20px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; font-size: 14px; }
+    th { font-size: 12px; color: #555; }
+    .bad { color: #a32020; }
+    .ok { color: #0b6b2f; }
+  </style>
+</head>
+<body>
+  <h1>Crawl monitor</h1>
+  <p id="updated">Loading figures from master, worker 1, and worker 2…</p>
+  <div class="cards" id="cards"></div>
+  <h2>Programs</h2>
+  <table>
+    <thead>
+      <tr><th>Program</th><th>Machine</th><th>Running</th><th>CPU</th><th>RAM</th><th>Work done</th></tr>
+    </thead>
+    <tbody id="programs"></tbody>
+  </table>
+  <h2>Crawler pods</h2>
+  <table>
+    <thead>
+      <tr><th>Pod</th><th>Machine</th><th>Links received</th></tr>
+    </thead>
+    <tbody id="crawlers"></tbody>
+  </table>
+  <p id="crawler-note" style="margin-top:8px"></p>
+  <h2>Pods</h2>
+  <table>
+    <thead>
+      <tr><th>Pod</th><th>Node</th><th>Ready</th><th>Status</th><th>Restarts</th></tr>
+    </thead>
+    <tbody id="pods"></tbody>
+  </table>
+  <script>
+    function sec(value) {
+      if (value == null || Number.isNaN(value)) return "—";
+      if (value < 60) return value.toFixed(1) + " seconds";
+      const minutes = Math.floor(value / 60);
+      const seconds = Math.round(value % 60);
+      return minutes + " minutes " + seconds + " seconds";
+    }
+
+    function cell(text, className) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (className) td.className = className;
+      return td;
+    }
+
+    function loadOf(machine) {
+      return machine && machine.load ? machine.load[0].toFixed(2) : "—";
+    }
+
+    function ramOf(machine) {
+      if (!machine || machine.ram_used_pct == null) return "—";
+      return machine.ram_used_pct + "%";
+    }
+
+    function filesOf(data, name) {
+      const files = data.files || {};
+      return files[name] == null ? "—" : String(files[name]);
+    }
+
+    function card(label, value) {
+      const box = document.createElement("div");
+      box.className = "card";
+      const span = document.createElement("span");
+      span.textContent = label;
+      const strong = document.createElement("strong");
+      strong.textContent = value;
+      box.append(span, strong);
+      return box;
+    }
+
+    function render(data) {
+      const updated = document.getElementById("updated");
+      const cards = document.getElementById("cards");
+      const programs = document.getElementById("programs");
+      const pods = document.getElementById("pods");
+      const crawlers = document.getElementById("crawlers");
+      const crawlerNote = document.getElementById("crawler-note");
+      cards.replaceChildren();
+      programs.replaceChildren();
+      pods.replaceChildren();
+      crawlers.replaceChildren();
+      crawlerNote.textContent = "";
+      crawlerNote.className = "";
+
+      if (data.error) {
+        updated.textContent = data.error;
+        updated.className = "bad";
+        return;
+      }
+      updated.className = "";
+      updated.textContent = "Updated " + new Date(data.time).toLocaleString();
+
+      const run = data.run || {};
+      const state = run.remaining > 0 ? "Running" : (run.count > 0 ? "Finished" : "No results yet");
+      cards.append(
+        card("Status", state),
+        card("Links written", String(run.count || 0)),
+        card("Succeeded", String(run.ok || 0)),
+        card("Failed", String(run.fail || 0)),
+        card("Completion time", sec(run.total_sec)),
+        card("Average per link", sec(run.avg_sec)),
+        card("master load", loadOf(data.master)),
+        card("worker 1 load", loadOf(data["worker 1"])),
+        card("worker 2 load", loadOf(data["worker 2"])),
+        card("master RAM", ramOf(data.master)),
+        card("worker 1 RAM", ramOf(data["worker 1"])),
+        card("worker 2 RAM", ramOf(data["worker 2"])),
+        card("master files", filesOf(data, "master")),
+        card("worker 1 files", filesOf(data, "worker 1")),
+        card("worker 2 files", filesOf(data, "worker 2"))
+      );
+
+      for (const row of data.programs || []) {
+        const tr = document.createElement("tr");
+        tr.append(
+          cell(row.name),
+          cell(row.host),
+          cell(row.running ? "yes" : "no", row.running ? "ok" : "bad"),
+          cell(row.cpu == null ? "—" : row.cpu.toFixed(1) + "%"),
+          cell(row.rss_mb == null ? "—" : row.rss_mb + " MB"),
+          cell(row.work)
+        );
+        programs.append(tr);
+      }
+
+      for (const row of data.crawler_pods || []) {
+        const tr = document.createElement("tr");
+        const links = row.links_received == null ? "—" : String(row.links_received);
+        tr.append(cell(row.name), cell(row.node), cell(links));
+        crawlers.append(tr);
+      }
+      if (data.crawler_error) {
+        crawlerNote.textContent = data.crawler_error;
+        crawlerNote.className = "bad";
+      }
+
+      for (const row of data.pods || []) {
+        const tr = document.createElement("tr");
+        tr.append(cell(row.name), cell(row.node), cell(row.ready), cell(row.status), cell(String(row.restarts)));
+        pods.append(tr);
+      }
+      if (!(data.pods || []).length) {
+        const tr = document.createElement("tr");
+        tr.append(cell("Could not read Kafka pods"));
+        pods.append(tr);
+      }
+    }
+
+    async function tick() {
+      try {
+        const response = await fetch("/api/status");
+        render(await response.json());
+      } catch (error) {
+        render({ error: "Could not read the figures. " + error });
+      }
+    }
+    tick();
+    setInterval(tick, 2000);
+  </script>
+</body>
+</html>
