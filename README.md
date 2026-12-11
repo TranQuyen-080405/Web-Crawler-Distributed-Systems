@@ -51,7 +51,7 @@ Each package README has the commands, the checks, how to restore the lab IP, and
 
 - `latex/`: report source.
 - `docs/`: project notes and the lab brief.
-- `outputs/`: one-machine thread timings used by the report.
+- `outputs/`: result JSON for the report. Thread series `1` to `500`, lab threads `thread_1` to `thread_8`, and Kubernetes `kube-crawl-2x1` to `kube-crawl-2x4`.
 - `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: checks for the source on a development machine.
 
 ```powershell
