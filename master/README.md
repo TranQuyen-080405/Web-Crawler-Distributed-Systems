@@ -147,7 +147,7 @@ kubectl -n crawl get pods -o wide
 
 `apply_crawler.sh` applies `crawler.yaml` (the crawler source ConfigMap and the Deployment), sets the pod count and `WORKERS`, then waits for the rollout (300 seconds). After that, the pods wait for URLs in Kafka. There is no autoscaler. To change the counts, edit `crawler.env` and run the script again. Keep `PODS × WORKERS` at or below the partition count. Extra processes stay idle.
 
-`crawler.yaml` can also pin every pod with `nodeSelector: kubernetes.io/hostname`. The current file pins `ubuntu26`. Remove that field to place pods on every labeled worker.
+`crawler.yaml` keeps pods off the master with the worker label, and `podAntiAffinity` places one crawler pod on each worker node.
 
 Each pod writes one file per URL, `sha256(url).json`, under `/var/lib/crawler-pages/pages/` on the node that runs the pod.
 

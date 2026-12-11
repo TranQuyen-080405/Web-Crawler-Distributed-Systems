@@ -117,8 +117,7 @@ apply\_crawler.sh is run again. There is no autoscaler.
       This cap is why the lab cannot run many processes per pod. \\
     Worker label & Required affinity on
       node-role.kubernetes.io/worker. Pods do not run on the master. \\
-    nodeSelector & kubernetes.io/hostname: ubuntu26 pins every
-      replica to worker~2. Remove it to place pods on both workers. \\
+    podAntiAffinity & One crawler pod per node, so two pods land on worker~1 and worker~2. \\
     hostPath & /var/lib/crawler-pages on the node, mounted at
       /opt/crawler/outputs. One file per URL, named by SHA-256. \\
     \bottomrule

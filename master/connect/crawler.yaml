@@ -322,7 +322,6 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      # Both pods target ubuntu26 only; allow brief surge while rolling.
       maxUnavailable: 1
       maxSurge: 1
   selector:
@@ -333,8 +332,6 @@ spec:
       labels:
         app: crawler
     spec:
-      nodeSelector:
-        kubernetes.io/hostname: ubuntu26
       restartPolicy: Always
       affinity:
         nodeAffinity:
@@ -343,6 +340,12 @@ spec:
               - matchExpressions:
                   - key: node-role.kubernetes.io/worker
                     operator: Exists
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: crawler
+              topologyKey: kubernetes.io/hostname
       containers:
         - name: crawler
           image: python:3.12-slim
