@@ -64,14 +64,14 @@ def test_scheduler_runs_parallel_workers_and_collects_errors(tmp_path, monkeypat
         # Two tasks must run concurrently to pass this barrier.
         barrier.wait(timeout=5)
         if url.endswith("1"):
-            return None, {"url": url, "error": "HTTP 404"}
-        return {"url": url, "title": "Book", "price_gbp": 1.0, "stock": 1}, None
+            return {"url": url, "status": "done", "status_code": 404, "title": None}
+        return {"url": url, "status": "done", "status_code": 200, "title": "Book"}
 
-    monkeypatch.setattr("scheduler.scheduler.crawl", fake_crawl)
+    monkeypatch.setattr("scheduler.scheduler.crawl_page", fake_crawl)
     result = run(path, workers=2)
-    assert (result["total"], result["succeeded"], result["failed"]) == (4, 3, 1)
-    assert [item["url"] for item in result["items"]] == [urls[0], urls[2], urls[3]]
-    assert result["errors"] == [{"url": urls[1], "error": "HTTP 404"}]
+    assert (result["total"], result["succeeded"], result["other"]) == (4, 3, 1)
+    assert [item["url"] for item in result["items"]] == urls
+    assert result["items"][1]["status_code"] == 404
 
 
 @pytest.mark.parametrize("failure", ["blocked", "http", "timeout", "parse"])
@@ -97,7 +97,8 @@ def test_main_reads_input_limits_urls_and_writes_output(tmp_path, monkeypatch):
     output = tmp_path / "nested/2_worker.json"
     source.write_text(json.dumps([f"https://example.com/{i}" for i in range(3)]), encoding="utf-8")
     monkeypatch.setattr(
-        "scheduler.scheduler.crawl", lambda url, **kwargs: (parse_book(BOOK_HTML, url), None)
+        "scheduler.scheduler.crawl_page",
+        lambda url, **kwargs: {"url": url, "status": "done", "status_code": 200, "title": "A Light in the Attic"},
     )
     (tmp_path / "config.json").write_text(
         json.dumps(
@@ -115,17 +116,24 @@ def test_main_reads_input_limits_urls_and_writes_output(tmp_path, monkeypatch):
     main()
     result = json.loads(output.read_text(encoding="utf-8"))
     assert set(result) == {
+        "name",
+        "pods",
+        "workers_per_pod",
+        "requested",
         "total",
         "succeeded",
         "failed",
-        "items",
-        "errors",
+        "blocked",
+        "other",
         "total_time_seconds",
         "average_time_per_link_seconds",
+        "pod_runs",
+        "items",
     }
     assert (result["total"], result["succeeded"], result["failed"]) == (2, 2, 0)
+    assert result["name"] == "thread-crawl-1x2"
     assert len(result["items"]) == 2
-    assert result["errors"] == []
+    assert result["items"][0]["status"] == "done"
 
 
 def test_invalid_worker_count_is_rejected_before_reading_input(tmp_path):
@@ -136,13 +144,10 @@ def test_invalid_worker_count_is_rejected_before_reading_input(tmp_path):
 def test_empty_input(tmp_path):
     source = tmp_path / "input.json"
     source.write_text("[]", encoding="utf-8")
-    assert run(source, workers=2) == {
-        "total": 0,
-        "succeeded": 0,
-        "failed": 0,
-        "items": [],
-        "errors": [],
-    }
+    result = run(source, workers=2)
+    assert result["requested"] == 0
+    assert result["items"] == []
+    assert result["pod_runs"][0]["links"] == 0
 
 
 @pytest.mark.parametrize("workers", [1, 2, 5])
@@ -153,10 +158,10 @@ def test_progress_reaches_completion(tmp_path, monkeypatch, capsys, workers):
 
     def fake_crawl(url, **kwargs):
         if url == urls[1]:
-            return None, {"url": url, "error": "HTTP 404"}
-        return parse_book(BOOK_HTML, url), None
+            return {"url": url, "status": "failed", "status_code": None, "title": None, "error": "HTTP 404"}
+        return {"url": url, "status": "done", "status_code": 200, "title": "A Light in the Attic"}
 
-    monkeypatch.setattr("scheduler.scheduler.crawl", fake_crawl)
+    monkeypatch.setattr("scheduler.scheduler.crawl_page", fake_crawl)
     result = run(source, workers=workers)
     progress = capsys.readouterr().err
     assert (result["succeeded"], result["failed"]) == (2, 1)
@@ -178,6 +183,6 @@ def test_unexpected_worker_error_is_propagated(tmp_path, monkeypatch):
     def broken_worker(url, **kwargs):
         raise RuntimeError("Unexpected worker failure")
 
-    monkeypatch.setattr("scheduler.scheduler.crawl", broken_worker)
+    monkeypatch.setattr("scheduler.scheduler.crawl_page", broken_worker)
     with pytest.raises(RuntimeError, match="Unexpected worker failure"):
         run(source, workers=2)

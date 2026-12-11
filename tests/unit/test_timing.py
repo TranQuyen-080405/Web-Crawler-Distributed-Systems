@@ -6,7 +6,7 @@ from main import main
 from storage.output import write_output
 
 
-@pytest.mark.parametrize("total,succeeded,expected_average", [(4, 3, 2.5), (0, 0, 0.0)])
+@pytest.mark.parametrize("total,succeeded,expected_average", [(4, 3, 2.0), (0, 0, 0.0)])
 def test_main_saves_and_prints_timings_including_output_write(
     tmp_path, monkeypatch, capsys, total, succeeded, expected_average
 ):
@@ -29,11 +29,19 @@ def test_main_saves_and_prints_timings_including_output_write(
     def fake_run(*args, **kwargs):
         clock[0] += 8.0
         return {
+            "name": "thread-crawl-1x2",
+            "pods": 1,
+            "workers_per_pod": 2,
+            "requested": total,
             "total": total,
             "succeeded": succeeded,
             "failed": total - succeeded,
+            "blocked": 0,
+            "other": 0,
+            "total_time_seconds": 0.0,
+            "average_time_per_link_seconds": 0.0,
+            "pod_runs": [{"time_seconds": 0.0}],
             "items": [],
-            "errors": [],
         }
 
     def timed_write(path, result):
@@ -46,15 +54,15 @@ def test_main_saves_and_prints_timings_including_output_write(
 
     result = json.loads(output.read_text(encoding="utf-8"))
     assert list(result)[:5] == [
+        "name",
+        "pods",
+        "workers_per_pod",
+        "requested",
         "total",
-        "succeeded",
-        "failed",
-        "total_time_seconds",
-        "average_time_per_link_seconds",
     ]
-    assert result["total_time_seconds"] == 10.0
+    assert result["total_time_seconds"] == 8.0
     assert result["average_time_per_link_seconds"] == expected_average
     terminal = capsys.readouterr().out
-    assert "Total time: 10.0000 s" in terminal
+    assert "Total time: 8.0000 s" in terminal
     assert f"Average time per link: {expected_average:.4f} s/url" in terminal
     assert f"Output: {output}" in terminal

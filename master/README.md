@@ -1,69 +1,63 @@
-# Gói master
+# Master package
 
-Gói này chạy trên máy master. Máy master giữ control plane Kubernetes, một
-broker Kafka, Deployment crawler (pod chạy trên các máy worker), scheduler,
-lệnh gửi URL và trang monitor. Mọi lệnh dưới đây chạy trong
-thư mục gói, ví dụ `~/BTL/master`, trừ chỗ ghi rõ chạy trên worker.
+This package runs on the master. The master holds the Kubernetes control plane, one Kafka broker, the crawler Deployment (pods run on the workers), the scheduler, the URL sender, and the monitor. Run every command below in the package directory, for example `~/BTL/master`, unless the step says to run it on a worker.
 
 ```text
 master/
-├── download.sh        tải riêng gói này từ GitHub
-├── config.env         IP, card mạng, phiên bản, topic Kafka
-├── setup/             01 mạng, 02 môi trường Kubernetes, 03 Python venv
-├── connect/           tạo cluster, Kafka, Deployment crawler
-├── logic/             scheduler, seed.py, send_urls.sh, file URL đầu vào
-└── monitor/           trang theo dõi ba máy, cổng 8088
+├── download.sh        download only this package from GitHub
+├── config.env         IPs, network card, versions, Kafka topics
+├── setup/             01 network, 02 Kubernetes host, 03 Python venv
+├── connect/           create the cluster, Kafka, and the crawler Deployment
+├── logic/             scheduler, seed.py, send_urls.sh, input URL files
+└── monitor/           status page for the three machines, port 8088
 ```
 
-Thứ tự phối hợp với worker nằm trong [README gốc](../README.md). Hướng dẫn
-cho máy worker nằm trong gói `worker/`.
+The shared setup order is in the [root README](../README.md). The worker steps are in the `worker/` package.
 
-## 1. Máy này cần gì
+## 1. What this machine needs
 
-- Ubuntu Server 24.04, user có sudo, có Internet để cài package và kéo image.
-- Tối thiểu 2 CPU, 4 GB RAM, 30 GB đĩa trống. Kafka dùng PVC 10 GiB trên mỗi node có broker.
-- Một card mạng lab riêng (ví dụ `enp0s8`, host-only 192.168.56.0/24), không phải card giữ default route.
-- Các máy trong cluster gọi được nhau qua các cổng TCP 6443, 10250, 179, 30092–30094 và UDP 4789.
-- Máy master tạo ra file `connect/join-command.txt`; file này phải chép sang `worker/connect/` trên từng worker.
+- Ubuntu Server 24.04, a user with sudo, and Internet access for packages and images.
+- At least 2 CPU, 4 GB RAM, and 30 GB free disk. Kafka uses a 10 GiB PVC on each node that runs a broker.
+- A separate lab network card (for example `enp0s8`, host-only 192.168.56.0/24). Do not use the card that owns the default route.
+- Cluster machines must reach each other on TCP 6443, 10250, 179, 30092–30094 and UDP 4789.
+- The master writes `connect/join-command.txt`. Copy that file to `worker/connect/` on each worker.
 
-## 2. Tải gói
+## 2. Download
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TranQuyen-080405/Distributed-Web-Crawler/main/master/download.sh | bash
 cd ~/BTL/master
 ```
 
-Script chỉ tải thư mục `master/` về `~/BTL/master`. Đổi chỗ đặt bằng
-`DEST=/đường/dẫn bash download.sh`. Khi chạy lại để cập nhật, script giữ nguyên
-`config.env`, `connect/crawler.env` và kết quả khảo sát đã có.
+The script downloads only `master/` into `~/BTL/master`. Choose another path with `DEST=/path bash download.sh`. A later download keeps `config.env` and `connect/crawler.env`.
 
-## 3. Sửa config.env
+## 3. Edit config.env
 
 ```bash
 nano config.env
 ```
 
-| Biến | Ý nghĩa |
-|------|---------|
-| `NODE_NAME` | Hostname của máy này trong cluster, ví dụ `master`. |
-| `NODE_IP` | IP của máy này trên card lab. Trên master bằng `MASTER_IP`. |
-| `MASTER_IP` | IP master. Mọi máy dùng cùng giá trị. |
-| `WORKER_IP` | IP worker cùng mạng lab. Dùng để mở firewall. |
-| `NETWORK_INTERFACE` | Card mạng lab, ví dụ `enp0s8`. |
-| `PREFIX_LENGTH` | Độ dài prefix của mạng lab, `24` là /24. |
-| `POD_CIDR` | Dải IP cho pod. Không được trùng LAN hoặc VPN. |
-| `SERVICE_CIDR` | Dải IP cho Service. Không được trùng LAN hoặc VPN. |
-| `KUBERNETES_MINOR` | Nhánh Kubernetes cần cài, ví dụ `v1.34`. |
-| `CALICO_VERSION` | Phiên bản Calico CNI. |
-| `LOCAL_PATH_VERSION` | Phiên bản local-path-provisioner cho PVC Kafka. |
-| `KAFKA_BOOTSTRAP` | Để trống thì dùng `MASTER_IP:30092,MASTER_IP:30093`. |
-| `CRAWL_TOPIC` | Topic chứa URL cần crawl. |
-| `DISCOVERED_TOPIC` | Topic chứa link crawler tìm thấy. |
-| `USER_AGENT` | User-Agent khi tải trang. |
-| `MAX_DEPTH` | `0` chỉ crawl URL gửi vào. Lớn hơn 0 thì scheduler đưa link mới vào lại hàng đợi. |
-| `REQUEST_TIMEOUT` | Thời gian chờ mỗi request, giây. |
+| Variable | Meaning |
+|----------|---------|
+| `NODE_NAME` | Hostname of this machine in the cluster, for example `master`. |
+| `NODE_IP` | IP of this machine on the lab card. On the master this equals `MASTER_IP`. |
+| `MASTER_IP` | Master IP. Every machine uses the same value. |
+| `WORKER_IP` | IP of the worker on the lab network. Used to open the firewall. |
+| `NETWORK_INTERFACE` | Lab network card, for example `enp0s8`. |
+| `PREFIX_LENGTH` | Prefix length of the lab network. `24` means /24. |
+| `POD_CIDR` | Pod IP range. Must not overlap the LAN or a VPN. |
+| `SERVICE_CIDR` | Service IP range. Must not overlap the LAN or a VPN. |
+| `KUBERNETES_MINOR` | Kubernetes minor version to install, for example `v1.34`. |
+| `CALICO_VERSION` | Calico CNI version. |
+| `LOCAL_PATH_VERSION` | local-path-provisioner version for the Kafka PVCs. |
+| `KAFKA_BOOTSTRAP` | Empty means `MASTER_IP:30092,MASTER_IP:30093`. |
+| `CRAWL_TOPIC` | Topic that holds URLs to crawl. |
+| `DISCOVERED_TOPIC` | Topic that holds links found on a page. |
+| `USER_AGENT` | User-Agent used when fetching a page. |
+| `MAX_DEPTH` | `0` crawls only the URLs that were sent. Above 0, the scheduler puts new links back on the queue. |
+| `REQUEST_TIMEOUT` | Timeout of one request, in seconds. |
 
-Các script tự đọc `config.env`. Khi gõ lệnh tay trong terminal mới, nạp biến trước:
+Scripts read `config.env` by themselves. In a new terminal, load the variables before a manual command:
 
 ```bash
 set -a; source ./config.env; KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-$MASTER_IP:30092,$MASTER_IP:30093}"; set +a
@@ -72,25 +66,24 @@ set -a; source ./config.env; KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-$MASTER_IP:3009
 ## 4. Setup
 
 ```bash
-sudo bash setup/01_network.sh     # gán NODE_IP cố định cho card lab, lưu vào netplan
-sudo bash setup/02_environment.sh # tắt swap, hostname, containerd, kubelet, kubeadm, kubectl
+sudo bash setup/01_network.sh     # pin NODE_IP on the lab card and save it in netplan
+sudo bash setup/02_environment.sh # disable swap, set the hostname, install containerd, kubelet, kubeadm, kubectl
 sudo reboot
 ```
 
-Sau khi đăng nhập lại:
+After login:
 
 ```bash
 cd ~/BTL/master
-bash setup/03_python.sh           # tạo .venv, cài logic/requirements.txt, không dùng sudo
+bash setup/03_python.sh           # create .venv and install logic/requirements.txt; do not use sudo
 ip -br -4 addr show enp0s8
-swapon --show                     # không in dòng nào là đúng
+swapon --show                     # empty output is correct
 .venv/bin/python -c "import confluent_kafka; print('ok')"
 ```
 
-Bỏ `01_network.sh` nếu card lab đã có IP cố định. Script này từ chối chạy
-trên card đang giữ default route.
+Skip `01_network.sh` if the lab card already has a fixed IP. The script refuses to run on the card that owns the default route.
 
-Thêm tên các máy vào `/etc/hosts` trên master (IP trước, tên sau):
+Add host names on the master (`/etc/hosts`, IP first):
 
 ```text
 192.168.56.10 master
@@ -99,33 +92,30 @@ Thêm tên các máy vào `/etc/hosts` trên master (IP trước, tên sau):
 
 ## 5. Connect: cluster, Kafka, crawler
 
-### 5.1 Tạo cluster
+### 5.1 Create the cluster
 
 ```bash
 sudo bash connect/01_init_cluster.sh
 kubectl get nodes -o wide
 ```
 
-Script chạy `kubeadm init` nếu chưa có cluster, chép kubeconfig cho user,
-bỏ taint control-plane, cài Calico và tạo `connect/join-command.txt` (hạn 2 giờ).
-Chép file đó sang worker:
+The script runs `kubeadm init` when no cluster exists, copies the kubeconfig for the user, removes the control-plane taint, installs Calico, and writes `connect/join-command.txt` (valid for 2 hours). Copy that file to the worker:
 
 ```bash
 scp connect/join-command.txt worker@192.168.56.11:~/BTL/worker/connect/
 ```
 
-Hết hạn thì tạo lại bằng `sudo bash connect/02_join_command.sh`.
+When it expires, create a new one with `sudo bash connect/02_join_command.sh`.
 
-Sau khi worker chạy `connect/01_join_cluster.sh`, gắn nhãn worker cho từng node.
-Deployment crawler chỉ xếp pod lên node có nhãn này:
+After the worker runs `connect/01_join_cluster.sh`, label each worker node. The crawler Deployment schedules pods only on nodes with this label:
 
 ```bash
 kubectl label node worker node-role.kubernetes.io/worker=worker --overwrite
-kubectl label node ubuntu26 node-role.kubernetes.io/worker=worker --overwrite   # mỗi worker một lệnh
-kubectl get nodes -o wide          # mọi node Ready, INTERNAL-IP đúng IP lab
+kubectl label node ubuntu26 node-role.kubernetes.io/worker=worker --overwrite
+kubectl get nodes -o wide          # every node Ready, INTERNAL-IP is the lab IP
 ```
 
-### 5.2 Tạo Kafka
+### 5.2 Create Kafka
 
 ```bash
 bash connect/03_kafka.sh
@@ -133,24 +123,21 @@ bash connect/04_check_kafka.sh
 kubectl -n kafka get pods,pvc,svc -o wide
 ```
 
-`03_kafka.sh` cài local-path-provisioner, tạo StatefulSet 3 broker
-(`kafka.yaml`, NodePort 30092–30094) và hai topic, mỗi topic 2 partition.
-Mỗi process crawler cần một partition riêng thì mới nhận việc. Muốn chạy
-nhiều process hơn, tăng partition của `crawl-urls` (chỉ tăng được, không giảm được):
+`03_kafka.sh` installs local-path-provisioner, creates a StatefulSet of 3 brokers (`kafka.yaml`, NodePort 30092–30094), and creates two topics with 2 partitions each. A crawler process receives work only when it owns a partition. To run more processes, raise the partition count of `crawl-urls`. The count can go up, not down:
 
 ```bash
 kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server localhost:9092 --alter --topic crawl-urls --partitions 500
 ```
 
-### 5.3 Bật crawler
+### 5.3 Start the crawler
 
-Số pod và số process mỗi pod nằm trong `connect/crawler.env`:
+Pod count and processes per pod are in `connect/crawler.env`:
 
-| Biến | Ý nghĩa |
-|------|---------|
-| `PODS` | Số pod crawler. Kubernetes rải pod lên các node có nhãn worker. |
-| `WORKERS` | Số process crawler trong mỗi pod. Tổng process là `PODS × WORKERS`. |
+| Variable | Meaning |
+|----------|---------|
+| `PODS` | Number of crawler pods. |
+| `WORKERS` | Number of crawler processes inside each pod. Total processes are `PODS × WORKERS`. |
 
 ```bash
 nano connect/crawler.env
@@ -158,69 +145,56 @@ bash connect/apply_crawler.sh
 kubectl -n crawl get pods -o wide
 ```
 
-`apply_crawler.sh` áp dụng `crawler.yaml` (ConfigMap mã nguồn crawler và
-Deployment), đặt số pod và `WORKERS`, rồi chờ rollout. Sau lệnh này các pod đã
-chờ sẵn URL trong Kafka, không cần chạy gì thêm. Không có autoscale: muốn đổi
-số pod hoặc process thì sửa `crawler.env` và chạy lại lệnh này.
-Script hiện vẫn chặn `PODS × WORKERS > 10`. Topic `crawl-urls` cần ít nhất 10 partition. Sau khi tăng partition, cấu hình
-lớn hơn được đặt bằng `kubectl -n crawl scale deployment/crawler --replicas=N`
-và `kubectl -n crawl set env deployment/crawler WORKERS=M`.
+`apply_crawler.sh` applies `crawler.yaml` (the crawler source ConfigMap and the Deployment), sets the pod count and `WORKERS`, then waits for the rollout (300 seconds). After that, the pods wait for URLs in Kafka. There is no autoscaler. To change the counts, edit `crawler.env` and run the script again. Keep `PODS × WORKERS` at or below the partition count. Extra processes stay idle.
 
-Mỗi pod ghi kết quả vào `/var/lib/crawler-pages/pages/` trên node đang chạy,
-mỗi URL một file `sha256(url).json`.
+`crawler.yaml` can also pin every pod with `nodeSelector: kubernetes.io/hostname`. The current file pins `ubuntu26`. Remove that field to place pods on every labeled worker.
 
-## 6. Chạy
+Each pod writes one file per URL, `sha256(url).json`, under `/var/lib/crawler-pages/pages/` on the node that runs the pod.
 
-### 6.1 Gửi URL và lấy kết quả
+## 6. Run
+
+### 6.1 Send URLs and collect the result
 
 ```bash
-bash logic/send_urls.sh --input logic/inputs/check10.json   # thử 10 URL
-bash logic/send_urls.sh --input logic/inputs/path.json      # lô 500 URL
-bash logic/send_urls.sh https://books.toscrape.com/          # gửi URL lẻ
+bash logic/send_urls.sh --input logic/inputs/check10.json   # try 10 URLs
+bash logic/send_urls.sh --input logic/inputs/path.json      # the 500 URL batch
+bash logic/send_urls.sh https://books.toscrape.com/          # one URL
 ```
 
-Một lệnh làm hết: gửi URL vào `crawl-urls`, chờ đến khi số file mới trong các
-pod đủ số URL đã gửi và lag của group `crawler` bằng 0, gom file về master và
-ghi một file tổng `output/kube-crawl-<PODS>x<WORKERS>.json`. File này có số URL
-yêu cầu, số đã crawl, số thành công, lỗi, bị chặn, tổng thời gian, thời gian
-trung bình mỗi link, thời gian và số link của từng pod, và từng kết quả.
+One command publishes the URLs to `crawl-urls`, waits until the new page files cover the URLs that were sent and the lag of group `crawler` is 0, copies the files back to the master, and writes `output/kube-crawl-<PODS>x<WORKERS>.json`. The file stores the requested count, crawled count, successes, failures, blocked pages, total time, average time per URL, per-pod time and counts, and each result.
 
-| Tùy chọn | Ý nghĩa |
-|----------|---------|
-| `--input FILE` | File JSON danh sách URL. |
-| `--timeout GIÂY` | Thời gian chờ tối đa, mặc định 1800. |
-| `--poll GIÂY` | Chu kỳ kiểm tra, mặc định 5. |
-| `--no-collect` | Chỉ gửi URL, không chờ và không gom kết quả. |
+| Option | Meaning |
+|--------|---------|
+| `--input FILE` | JSON file of URLs. |
+| `--timeout SECONDS` | Maximum wait. Default 1800. |
+| `--poll SECONDS` | Check interval. Default 5. |
+| `--no-collect` | Send URLs only. Do not wait and do not write the summary. |
 
-### 6.2 Scheduler (chỉ cần khi MAX_DEPTH > 0)
+### 6.2 Scheduler (only when MAX_DEPTH > 0)
 
-Scheduler đọc `discovered-links`, lọc theo `MAX_DEPTH` và đưa link mới vào
-`crawl-urls`. Với `MAX_DEPTH=0` không cần bật. Chỉ chạy một bản:
+The scheduler reads `discovered-links`, filters by `MAX_DEPTH`, and puts new links on `crawl-urls`. With `MAX_DEPTH=0` it stays off. Run one copy:
 
 ```bash
 nohup bash logic/run.sh >> scheduler.log 2>&1 &
 pgrep -af 'scheduler.main'
 ```
 
-Sửa `config.env` thì dừng (`pkill -f scheduler.main`) và chạy lại.
+After editing `config.env`, stop it (`pkill -f scheduler.main`) and start it again.
 
 ### 6.3 Monitor
 
-Trang monitor đọc trạng thái master qua lệnh cục bộ và hai worker qua SSH.
-Cần `sshpass` và mật khẩu SSH của worker trong `monitor/.sshpass` (file này
-không đưa lên git). Địa chỉ worker nằm trong `monitor/serve.py`, hàm gọi
-`worker@192.168.56.11` và `tinnl@192.168.1.21`; sửa ở đó nếu máy khác.
+The monitor reads the master with local commands and the two workers over SSH. It needs `sshpass` and the worker SSH password in `monitor/.sshpass`. That file is not committed. Worker addresses are in `monitor/serve.py`: `worker@192.168.56.11` and `tinnl@192.168.1.21`. Change them there for other machines.
 
 ```bash
 sudo apt-get install -y sshpass
-printf '%s\n' 'MẬT_KHẨU_WORKER' > monitor/.sshpass && chmod 600 monitor/.sshpass
+printf '%s\n' 'WORKER_PASSWORD' > monitor/.sshpass && chmod 600 monitor/.sshpass
 nohup bash monitor/run.sh > monitor/monitor.log 2>&1 &
 curl -s http://127.0.0.1:8088/api/status | head -c 300
 ```
 
-Mở `http://<MASTER_IP>:8088` trên trình duyệt. Dừng bằng `pkill -f 'python3 serve.py'`.
+Open `http://<MASTER_IP>:8088` in a browser. Stop it with `pkill -f 'python3 serve.py'`.
 
-## 7. Lệnh kiểm tra
+## 7. Checks
 
 ```bash
 kubectl get nodes -o wide
@@ -234,12 +208,11 @@ kubectl exec -n kafka kafka-0 -- /opt/kafka/bin/kafka-topics.sh \
 ls -lt output/
 ```
 
-Cột `LAG` là số message chưa xử lý của từng partition. Partition rỗng hiện `-`.
+`LAG` is the number of messages not yet consumed on that partition. An empty partition shows `-`.
 
-## 8. Bật lại IP sau khi khởi động máy
+## 8. Restore the lab IP after boot
 
-IP lab được lưu trong `/etc/netplan/60-crawler-lab.yaml`. Nếu khởi động xong
-mà card lab không có IP:
+The lab IP is stored in `/etc/netplan/60-crawler-lab.yaml`. If the lab card has no IP after boot:
 
 ```bash
 sudo netplan apply
@@ -247,13 +220,11 @@ ip -br -4 addr show enp0s8
 kubectl get nodes
 ```
 
-Node trở lại `Ready` sau khoảng một phút.
+The node returns to `Ready` after about one minute.
 
-## 9. Worker ở mạng khác
+## 9. A worker on another network
 
-Ví dụ worker 2 ở Wi-Fi 192.168.1.21, master ở host-only 192.168.56.10, máy
-host chạy VM là 192.168.1.55 và chuyển tiếp gói giữa hai mạng. Trên master
-thêm route tới worker đó vào netplan, dưới card lab:
+Example: worker 2 is on Wi-Fi at 192.168.1.21, the master is on host-only 192.168.56.10, and the VM host at 192.168.1.55 forwards packets between the two networks. On the master, add a route to that worker under the lab card in netplan:
 
 ```yaml
       routes:
@@ -266,7 +237,7 @@ sudo netplan apply
 ping -c 2 -I 192.168.56.10 192.168.1.21
 ```
 
-Calico phải chọn IP mà mọi node thấy được. Với node ở mạng khác, dùng `can-reach`:
+Calico must pick an IP that every node can reach. For a node on another network, use `can-reach`:
 
 ```bash
 kubectl -n kube-system set env daemonset/calico-node IP_AUTODETECTION_METHOD=can-reach=192.168.56.10
@@ -274,21 +245,20 @@ kubectl -n kube-system rollout status daemonset/calico-node
 kubectl get nodes -o custom-columns=NAME:.metadata.name,IP:.metadata.annotations.projectcalico\\.org/IPv4Address
 ```
 
-Annotation của mỗi node phải là IP lab của node đó, không phải IP NAT `10.0.2.15`
-hay Tailscale. Phần cấu hình trên chính worker nằm trong README của gói worker.
+Each node annotation must be that node's lab IP, not the NAT address `10.0.2.15` or a Tailscale address. The worker-side steps are in the worker package README.
 
-## 10. Lỗi thường gặp
+## 10. Common errors
 
-| Triệu chứng | Cách xử lý |
-|-------------|------------|
-| Node `NotReady` sau khi bật máy | `sudo netplan apply` trên node đó, rồi kiểm tra lại `kubectl get nodes`. |
-| `kubectl` báo connection refused | `sudo systemctl status kubelet containerd`; kiểm tra `~/.kube/config` và `MASTER_IP:6443`. |
-| Worker join lỗi token | `sudo bash connect/02_join_command.sh`, chép lại `join-command.txt`. |
-| Pod crawler `Pending` | Node chưa có nhãn `node-role.kubernetes.io/worker`. Gắn nhãn như mục 5.1. |
-| Pod mới không có mạng, Calico 0/1 | Calico chọn sai IP. Xem mục 9, kiểm tra annotation từng node. |
-| Kafka `Pending` hoặc PVC `Pending` | `kubectl describe pvc -n kafka`; kiểm tra local-path và đĩa trống. Không xóa PVC. |
-| `send_urls.sh` hết giờ, lag còn lớn | Kiểm tra pod crawler `Running`, số partition và `kubectl -n crawl logs`. Tăng `--timeout`. |
-| Nhiều process mà không nhanh hơn | Số process vượt số partition; process thừa không nhận partition nào. |
-| `apply_crawler.sh` báo vượt 10 process | Tăng partition topic `crawl-urls` lên ≥10, hoặc dùng `kubectl scale` / `set env` như mục 5.3. |
-| Monitor báo `missing monitor/.sshpass` | Tạo file như mục 6.3, quyền 600. |
-| Script báo `$'\r'` | File bị đổi sang CRLF. Chạy `sed -i 's/\r$//' <file>`. |
+| Symptom | What to do |
+|---------|------------|
+| Node is `NotReady` after boot | Run `sudo netplan apply` on that node, then `kubectl get nodes`. |
+| `kubectl` says connection refused | `sudo systemctl status kubelet containerd`. Check `~/.kube/config` and `MASTER_IP:6443`. |
+| Worker join fails because the token expired | `sudo bash connect/02_join_command.sh`, then copy `join-command.txt` again. |
+| Crawler pod stays `Pending` | The node has no label `node-role.kubernetes.io/worker`. Add it as in section 5.1. |
+| New pods have no network, Calico is 0/1 | Calico picked the wrong IP. See section 9 and check each node annotation. |
+| Kafka or its PVC stays `Pending` | `kubectl describe pvc -n kafka`. Check local-path and free disk. Do not delete the PVC. |
+| `send_urls.sh` times out and lag is still high | Check that crawler pods are `Running`, check the partition count, and read `kubectl -n crawl logs`. Raise `--timeout`. |
+| More processes are not faster | The process count is above the partition count. Extra processes own no partition. |
+| `apply_crawler.sh` times out at 300s | Each new pod runs `pip install` during the rollout. Wait and read `kubectl -n crawl get pods`. |
+| Monitor says `missing monitor/.sshpass` | Create the file as in section 6.3, mode 600. |
+| A script reports `$'\r'` | The file was saved with CRLF. Run `sed -i 's/\r$//' <file>`. |

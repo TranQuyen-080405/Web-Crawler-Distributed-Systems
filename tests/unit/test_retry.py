@@ -124,7 +124,7 @@ def test_exhausted_http_error_is_reported(monkeypatch):
     assert policy.checks == 1
 
 
-def test_scheduler_counts_recovered_url_once_and_keeps_input_order(tmp_path, monkeypatch):
+def test_scheduler_counts_each_url_once_in_input_order(tmp_path, monkeypatch):
     urls = [f"https://example.com/{i}" for i in range(3)]
     source = tmp_path / "input.json"
     source.write_text(json.dumps(urls), encoding="utf-8")
@@ -134,17 +134,18 @@ def test_scheduler_counts_recovered_url_once_and_keeps_input_order(tmp_path, mon
         attempts[url] += 1
         if url == urls[2]:
             return 404, ""
-        if attempts[url] == 1:
-            raise requests.Timeout("First attempt failed")
-        return 200, BOOK_HTML
+        if url == urls[1]:
+            raise requests.Timeout("down")
+        return 200, "<html><title>Book</title></html>"
 
-    monkeypatch.setattr("crawler.retry.fetch", fake_fetch)
+    monkeypatch.setattr("crawler.worker.fetch", fake_fetch)
     monkeypatch.setattr("scheduler.scheduler.Politeness", lambda *args, **kwargs: Policy())
-    result = run(source, workers=2, retries=1)
-    assert (result["total"], result["succeeded"], result["failed"]) == (3, 2, 1)
-    assert [item["url"] for item in result["items"]] == urls[:2]
-    assert result["errors"] == [{"url": urls[2], "error": "HTTP 404", "attempts": 2}]
-    assert attempts == {urls[0]: 2, urls[1]: 2, urls[2]: 2}
+    result = run(source, workers=2)
+    assert (result["succeeded"], result["failed"], result["other"]) == (1, 1, 1)
+    assert [item["url"] for item in result["items"]] == urls
+    assert result["items"][1]["status"] == "failed"
+    assert result["items"][2]["status_code"] == 404
+    assert attempts == {urls[0]: 1, urls[1]: 1, urls[2]: 1}
 
 
 def test_workers_fetch_concurrently_with_robots_loaded_once(tmp_path, monkeypatch):
@@ -167,7 +168,7 @@ def test_workers_fetch_concurrently_with_robots_loaded_once(tmp_path, monkeypatc
         pytest.fail("Request scheduling must not introduce a sleep")
 
     monkeypatch.setattr("crawler.politeness.requests.get", robots_get)
-    monkeypatch.setattr("crawler.retry.fetch", fake_fetch)
+    monkeypatch.setattr("crawler.worker.fetch", fake_fetch)
     monkeypatch.setattr("time.sleep", forbidden_sleep)
     result = run(source, workers=2, retries=0)
     assert result["succeeded"] == 2

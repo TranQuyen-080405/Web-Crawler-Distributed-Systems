@@ -1,10 +1,10 @@
 # Distributed Web Crawler
 
-Crawler phân tán chạy trên Kubernetes và Kafka. Repo có hai gói triển khai
-độc lập; mỗi máy chỉ cần tải gói của vai trò mình:
+A distributed crawler on Kubernetes and Kafka. The repo has two packages.
+Each machine downloads only the package for its role:
 
-- [master/](master/README.md): control plane Kubernetes, Kafka, Deployment crawler, gửi URL, gom kết quả, monitor, khảo sát.
-- [worker/](worker/README.md): join cluster, chạy pod crawler, bản crawler nhiều thread trên một máy.
+- [master/](master/README.md): Kubernetes control plane, Kafka, the crawler Deployment, URL sending, result collection, and the monitor.
+- [worker/](worker/README.md): join the cluster, run crawler pods, and run the one-machine thread crawler.
 
 ```text
             ┌──────────────────────────────┐
@@ -12,48 +12,47 @@ Crawler phân tán chạy trên Kubernetes và Kafka. Repo có hai gói triển 
             │ control plane, kafka-1       │
             │ send_urls.sh, monitor :8088  │
             └──────┬────────────────┬──────┘
-          host-only│                │route qua máy host
+          host-only│                │route via the host
    ┌───────────────┴──────┐  ┌──────┴────────────────┐
    │ worker 192.168.56.11 │  │ ubuntu26 192.168.1.21 │
-   │ kafka-0, pod crawler │  │ kafka-2, pod crawler  │
+   │ kafka-0, crawler pod │  │ kafka-2, crawler pod  │
    └──────────────────────┘  └───────────────────────┘
 ```
 
-## Tải gói
+## Download a package
 
-Trên máy master:
+On the master:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TranQuyen-080405/Distributed-Web-Crawler/main/master/download.sh | bash
 ```
 
-Trên mỗi máy worker:
+On each worker:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TranQuyen-080405/Distributed-Web-Crawler/main/worker/download.sh | bash
 ```
 
-## Thứ tự phối hợp
+## Setup order
 
-| Bước | Master | Worker |
+| Step | Master | Worker |
 |------|--------|--------|
-| 1 | Sửa `config.env`, chạy `setup/01..02`, reboot, `setup/03` | Sửa `config.env`, chạy `setup/01..02`, reboot, `setup/03` |
-| 2 | `connect/01_init_cluster.sh`, gửi `join-command.txt` cho worker | Chờ file join |
-| 3 | Chờ worker join | `connect/01_join_cluster.sh` |
-| 4 | Gắn nhãn worker, kiểm tra các node `Ready` | |
+| 1 | Edit `config.env`, run `setup/01..02`, reboot, run `setup/03` | Edit `config.env`, run `setup/01..02`, reboot, run `setup/03` |
+| 2 | `connect/01_init_cluster.sh`, send `join-command.txt` to the worker | Wait for the join file |
+| 3 | Wait for the worker to join | `connect/01_join_cluster.sh` |
+| 4 | Label the worker nodes and check that every node is `Ready` | |
 | 5 | `connect/03_kafka.sh`, `connect/04_check_kafka.sh` | `connect/02_check_kafka.sh` |
-| 6 | Sửa `connect/crawler.env`, chạy `connect/apply_crawler.sh` | Pod crawler tự chạy |
-| 7 | `logic/send_urls.sh --input ...`, đọc `output/kube-crawl-PxW.json` | Có thể chạy `logic/run_local.sh` để so sánh |
+| 6 | Edit `connect/crawler.env`, run `connect/apply_crawler.sh` | Crawler pods start by themselves |
+| 7 | `logic/send_urls.sh --input ...`, read `output/kube-crawl-PxW.json` | Optional: `logic/run_local.sh` for the thread comparison |
 
-Chi tiết từng bước, lệnh kiểm tra, cách bật lại IP và lỗi thường gặp nằm
-trong README của từng gói. Worker ở mạng khác master có mục riêng trong cả hai README.
+Each package README has the commands, the checks, how to restore the lab IP, and common errors. A worker on a different network from the master has its own section in both READMEs.
 
-## Phần còn lại của repo
+## Rest of the repo
 
-- `latex/`: mã nguồn báo cáo.
-- `docs/`: ghi chú dự án và đề bài lab.
-- `outputs/`: số liệu đo bằng crawler nhiều thread trên một máy, dùng cho báo cáo.
-- `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: kiểm tra mã nguồn trên máy phát triển.
+- `latex/`: report source.
+- `docs/`: project notes and the lab brief.
+- `outputs/`: one-machine thread timings used by the report.
+- `tests/`, `pyproject.toml`, `uv.lock`, `requirements.txt`: checks for the source on a development machine.
 
 ```powershell
 uv sync

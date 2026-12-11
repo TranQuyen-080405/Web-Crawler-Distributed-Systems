@@ -14,15 +14,13 @@ def main(workers: int | None = None) -> None:
     try:
         config = load_batch_config(ROOT / "config.json", workers=workers)
         result = run(config["input"], config["workers"], config["limit"], retries=config["retries"])
-        write_output(config["output"], result)
         elapsed = perf_counter() - started
         result["total_time_seconds"] = round(elapsed, 4)
         result["average_time_per_link_seconds"] = (
             round(elapsed / result["total"], 4) if result["total"] else 0.0
         )
-        result["items"] = result.pop("items")
-        result["errors"] = result.pop("errors")
-        # Save timings after the initial write so elapsed includes writing the results.
+        for row in result["pod_runs"]:
+            row["time_seconds"] = result["total_time_seconds"]
         write_output(config["output"], result)
     except (OSError, TypeError, ValueError) as exc:
         raise SystemExit(f"Error: {exc}") from exc

@@ -1,3 +1,4 @@
+import socket
 from functools import partial
 from pathlib import Path
 
@@ -5,8 +6,20 @@ from pqdm.threads import pqdm
 from tqdm import tqdm
 
 from crawler.politeness import Politeness
-from crawler.worker import crawl
+from crawler.worker import crawl_page
 from scheduler.input import read_urls
+
+
+def _outcome(item: dict) -> str:
+    status = item.get("status")
+    code = item.get("status_code")
+    if status == "done" and isinstance(code, int) and 200 <= code < 300:
+        return "succeeded"
+    if status == "failed":
+        return "failed"
+    if status == "blocked":
+        return "blocked"
+    return "other"
 
 
 def _run_worker(batch, crawl_one):
@@ -14,9 +27,9 @@ def _run_worker(batch, crawl_one):
     results = []
     succeeded = failed = 0
     for index, url in jobs:
-        item, error = crawl_one(url)
-        results.append((index, item, error))
-        if error is None:
+        item = crawl_one(url)
+        results.append((index, item))
+        if _outcome(item) == "succeeded":
             succeeded += 1
         else:
             failed += 1
@@ -34,12 +47,11 @@ def run(
     if limit is not None:
         urls = urls[:limit]
     items = []
-    errors = []
     politeness = Politeness("DistributedWebCrawler/0.1", timeout=10)
     # Load robots rules before threads start so workers only read the shared cache.
     for url in urls:
         politeness.allow(url)
-    worker = partial(crawl, politeness=politeness, retries=retries)
+    worker = partial(crawl_page, politeness=politeness)
     jobs = list(enumerate(urls))
     batches = [jobs[i::workers] for i in range(min(workers, len(urls)))]
     progress_bars = [
@@ -66,15 +78,44 @@ def run(
         for progress in progress_bars:
             progress.close()
     results = sorted(result for group in groups for result in group)
-    for _, item, error in results:
-        if error is not None:
-            errors.append(error)
-        else:
-            items.append(item)
+    counts = {"succeeded": 0, "failed": 0, "blocked": 0, "other": 0}
+    node = socket.gethostname()
+    for _, item in results:
+        record = {
+            "url": item.get("url"),
+            "status": item.get("status"),
+            "status_code": item.get("status_code"),
+            "title": item.get("title"),
+            "pod": "local",
+            "node": node,
+        }
+        if item.get("error"):
+            record["error"] = item["error"]
+        items.append(record)
+        counts[_outcome(record)] += 1
     return {
-        "total": len(urls),
-        "succeeded": len(items),
-        "failed": len(errors),
+        "name": f"thread-crawl-1x{workers}",
+        "pods": 1,
+        "workers_per_pod": workers,
+        "requested": len(urls),
+        "total": len(items),
+        "succeeded": counts["succeeded"],
+        "failed": counts["failed"],
+        "blocked": counts["blocked"],
+        "other": counts["other"],
+        "total_time_seconds": 0.0,
+        "average_time_per_link_seconds": 0.0,
+        "pod_runs": [
+            {
+                "pod": "local",
+                "node": node,
+                "links": len(items),
+                "succeeded": counts["succeeded"],
+                "failed": counts["failed"],
+                "blocked": counts["blocked"],
+                "other": counts["other"],
+                "time_seconds": 0.0,
+            }
+        ],
         "items": items,
-        "errors": errors,
     }
